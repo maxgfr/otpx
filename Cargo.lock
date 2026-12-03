@@ -2495,7 +2495,7 @@ dependencies = [
 
 [[package]]
 name = "otpx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -2527,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "otpx-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "age",
  "csv",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "otpx-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "otpx-core",
  "serde",
