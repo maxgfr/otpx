@@ -17,7 +17,7 @@ suite **`pqbox-max`**:
 |---|---|
 | key slots, share boxes | hybrid KEM ML-KEM-1024 (FIPS 203) + ECDH P-384, in pqbox sealed boxes (KEM, HKDF-SHA-256, XChaCha20-Poly1305) |
 | vault content, share links, synced web settings | XChaCha20-Poly1305 with 256-bit keys and random 192-bit nonces |
-| master password, PINs, link passphrases | Argon2id (v1.3) |
+| master password, PINs, link passphrases | Argon2id (v1.3), 64 MiB, 3 passes, 1 lane, through `pqbox::password::derive_key` |
 | key derivation, keyring and rotation MACs | HKDF-SHA-256, HMAC-SHA-256 |
 | content versions, keychain scopes | SHA-256 |
 
@@ -34,8 +34,11 @@ passkeys, the OS keychain, TLS to GitHub, and the browser's non-extractable WebC
 wraps the web PIN's device key (see Quick unlock). AES-256-GCM goes through pqbox too, as the
 formats require it.
 
-**Vault file.** `{"format":"otpx-vault","v":2,"id","key_id","keyring","mac","ct"}`. Version 1
-files (before pqbox) are refused.
+**Vault file.** `{"format":"otpx-vault","v":3,"id","key_id","keyring","mac","ct"}`. Older
+versions (1: before pqbox; 2: Argon2id costs stored in the file) and unknown newer ones are
+refused. Every key derivation, MAC and associated data in the format is domain-separated by a
+label of the form `otpx/v3/<purpose>`. The Argon2id costs are constants of the format version
+(64 MiB, 3 passes, 1 lane): they are never read from a file, so a copy cannot lower them.
 
 - A random 256-bit data key encrypts the content with XChaCha20-Poly1305 (a pqbox AEAD
   ciphertext, random 192-bit nonce per save; the vault id and key id are associated data).
@@ -47,7 +50,7 @@ files (before pqbox) are refused.
 
   | slot | key pair derived from |
   |---|---|
-  | password | Argon2id of the master password (64 MiB, 3 passes, 1 lane; cost and salt bound to the slot) |
+  | password | Argon2id of the master password (64 MiB, 3 passes, 1 lane; the salt is bound to the slot) |
   | recovery | a 256-bit random recovery code |
   | passkey | the WebAuthn PRF output of the passkey |
   | device | a 256-bit key kept on one device (OS keychain, or the browser), plus Argon2id of a PIN when it has one |
@@ -103,8 +106,8 @@ files (before pqbox) are refused.
   LocalAuthentication confirms a fingerprint. A command-line tool cannot carry the entitlement that
   makes the keychain itself enforce biometrics, so another process running as you could read that
   item after a system prompt. Use `always-ask` and no quick unlock if that matters to you.
-- **PIN (CLI)**: the device key is in the OS keychain; the PIN is stretched with Argon2id (19 MiB,
-  2 passes). Each try is counted in the keychain before it is made, under the vault lock; five wrong
+- **PIN (CLI)**: the device key is in the OS keychain; the PIN is stretched with Argon2id (64 MiB,
+  3 passes, 1 lane). Each try is counted in the keychain before it is made, under the vault lock; five wrong
   PINs erase the device key. otpx refuses quick unlock when the keychain is off (`OTPX_KEYCHAIN=0`),
   since a key in a file next to the vault would let a disk copy try every PIN.
 - **PIN (web app)**: the device key is encrypted by a non-extractable WebCrypto key in IndexedDB;
@@ -129,16 +132,18 @@ key derived from the data key (web app).
 targets before anything is applied, never replace an existing remote of the same name, and are
 refused when the remote holds another vault than the device's.
 
-**Untrusted input.** Imported backups and vault files are attacker-controlled: Argon2 (≤ 256 MiB,
-≤ 10 passes, pqbox's limits), scrypt (Aegis ≤ 2^18, totp-cli's age ≤ 2^18), PBKDF2 (≤ 1 M iterations),
-image size (≤ 8192 px, 256 MiB) and Google transfer batches (≤ 100 codes) are bounded, and a vault
-file with weaker-than-minimum Argon2 costs is refused by release builds.
+**Untrusted input.** Imported backups and vault files are attacker-controlled: scrypt (Aegis
+≤ 2^18, totp-cli's age ≤ 2^18), PBKDF2 (≤ 1 M iterations), image size (≤ 8192 px, 256 MiB),
+Google transfer batches (≤ 100 codes) and the password slots tried per unlock are bounded. Vault
+files carry no Argon2id costs (see above).
 
-**Shares.** Link (`#s=2.`): XChaCha20-Poly1305 (pqbox) with a random 256-bit key carried in the
-URL fragment (never sent by browsers); an optional passphrase is mixed in through Argon2id and
-HKDF-SHA-256. Expiry is checked when the link is opened; without a server, a link cannot be
-destroyed after use. Links made before pqbox (`#s=1.`) are refused. Share boxes: one pqbox-max
-sealed box per recipient (ML-KEM-1024 + ECDH P-384), sealed to the vault's identity, a
+**Shares.** Link (`#s=3.`): XChaCha20-Poly1305 (pqbox) with a random 256-bit key carried in the
+URL fragment (never sent by browsers); an optional passphrase is mixed in through Argon2id
+(64 MiB, 3 passes) and HKDF-SHA-256. Expiry is checked when the link is opened; without a
+server, a link cannot be destroyed after use. Links made by older versions (`#s=1.`, `#s=2.`)
+are refused. Share boxes: one pqbox-max sealed box per recipient (ML-KEM-1024 + ECDH P-384),
+whose content starts with a format version byte (3; other versions are refused), sealed to the
+vault's identity, a
 `pqbox-max` KEM key pair kept inside the encrypted vault and synced, so every device can open
 shares. Sealed boxes are anonymous: they do not prove who sent them, so `otpx receive` lists what
 it adds and asks first.

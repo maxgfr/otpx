@@ -2,7 +2,6 @@
 //! very same code as the CLI for OTP, crypto, merge, formats, QR and shares. Structured
 //! values cross the boundary as JSON strings.
 
-use otpx_core::crypto::Argon2Params;
 use otpx_core::formats::{self, ExportFormat, Format};
 use otpx_core::model::{Entry, Kind, Settings, sort_entries};
 use otpx_core::vault::{KeyringChange, Trust, Unlocked, VaultFile};
@@ -135,7 +134,7 @@ fn opened(inner: Unlocked) -> Vault {
 impl Vault {
     /// A new vault.
     pub fn create(password: &str, now: f64, device: &str) -> Result<Vault, JsError> {
-        let c = Unlocked::create(password, Argon2Params::PASSWORD, ms(now), device).map_err(err)?;
+        let c = Unlocked::create(password, ms(now), device).map_err(err)?;
         let mut inner = c.vault;
         inner
             .data
@@ -481,7 +480,7 @@ impl Vault {
     #[wasm_bindgen(js_name = setPassword)]
     pub fn set_password(&mut self, password: &str, now: f64, device: &str) -> Result<(), JsError> {
         self.inner
-            .set_password(password, Argon2Params::PASSWORD, ms(now), device)
+            .set_password(password, ms(now), device)
             .map_err(err)
     }
 

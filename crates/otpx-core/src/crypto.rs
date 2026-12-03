@@ -9,8 +9,7 @@
 use pqbox::Suite;
 use pqbox::aead::Algorithm as Aead;
 use pqbox::kem;
-use rand_core::{TryCryptoRng, TryRng, UnwrapErr};
-use serde::{Deserialize, Serialize};
+use rand_core::UnwrapErr;
 use zeroize::Zeroizing;
 
 use crate::{Error, Result};
@@ -51,120 +50,48 @@ fn decrypt_err(_: pqbox::Error) -> Error {
     Error::Decrypt
 }
 
-/// Argon2id cost. `m` is in KiB.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Argon2Params {
-    /// Memory in KiB.
-    pub m: u32,
-    /// Passes.
-    pub t: u32,
-    /// Lanes. Always 1 so browsers (one thread) derive the same key as fast as they can.
-    pub p: u32,
-}
-
 /// Argon2id salt length (pqbox's).
 pub const SALT_LEN: usize = pqbox::password::SALT_LEN;
 
-impl Argon2Params {
-    /// For passwords: 64 MiB, 3 passes (pqbox's default, well above OWASP's 19 MiB × 2).
-    pub const PASSWORD: Argon2Params = Argon2Params {
-        m: pqbox::password::DEFAULT_M_COST,
-        t: pqbox::password::DEFAULT_T_COST,
-        p: 1,
-    };
-    /// For high-entropy keys (recovery key, PIN combined with a device secret): 19 MiB × 2.
-    pub const KEY: Argon2Params = Argon2Params {
-        m: 19_456,
-        t: 2,
-        p: 1,
-    };
-    /// For tests only.
-    pub const TEST: Argon2Params = Argon2Params { m: 64, t: 1, p: 1 };
+/// The Argon2id costs of the current formats (vault v3, share links v3): pqbox's defaults,
+/// 64 MiB, 3 passes, 1 lane. They are a constant of the format version and are never read from
+/// stored data, so a file cannot lower them (or ask for gigabytes); a new cost means a new
+/// format version.
+pub const ARGON2: pqbox::password::Params = pqbox::password::Params {
+    m_cost: pqbox::password::DEFAULT_M_COST,
+    t_cost: pqbox::password::DEFAULT_T_COST,
+    p_cost: pqbox::password::DEFAULT_P_COST,
+};
 
-    /// Refuses costs that are trivial to brute-force or that would exhaust memory (a vault
-    /// or backup file is untrusted input): at most pqbox's limits (256 MiB, 10 passes). Test-only
-    /// costs pass in debug builds.
-    pub fn check(&self) -> Result<()> {
-        let too_weak = self.m < Argon2Params::KEY.m || self.t < Argon2Params::KEY.t;
-        if self.p != 1
-            || self.t > pqbox::password::MAX_T_COST
-            || self.m > pqbox::password::MAX_M_COST
-            || (too_weak && !cfg!(debug_assertions))
-        {
-            return Err(Error::format("vault", "unsupported Argon2 parameters"));
-        }
-        Ok(())
-    }
+/// What this build derives with: [`ARGON2`], except in this crate's own unit tests.
+#[cfg(not(test))]
+const ARGON2_IN_USE: pqbox::password::Params = ARGON2;
+#[cfg(test)]
+const ARGON2_IN_USE: pqbox::password::Params = pqbox::password::Params {
+    m_cost: 64,
+    t_cost: 1,
+    p_cost: 1,
+};
+
+/// A fresh random Argon2id salt (pqbox).
+pub fn new_salt() -> Vec<u8> {
+    pqbox::password::generate_salt(&mut rng()).to_vec()
 }
 
-/// Replays a stored salt as the "randomness" pqbox draws for a password hash, so the hash of a
-/// password under a known salt can be computed again (pqbox 1.x has no raw Argon2id KDF). Asked
-/// for anything but exactly that salt once, it hands out zeros and remembers it: the caller then
-/// sees a salt mismatch in the result and refuses it.
-struct ReplaySalt<'a> {
-    salt: &'a [u8],
-    used: bool,
-    misused: bool,
+/// Argon2id (pqbox `password::derive_key`, the format's fixed costs) of `secret` with `salt`
+/// (16 bytes) into a 256-bit key.
+pub fn argon2id(secret: &[u8], salt: &[u8]) -> Result<Key> {
+    argon2id_with(secret, salt, ARGON2_IN_USE)
 }
 
-impl TryRng for ReplaySalt<'_> {
-    type Error = core::convert::Infallible;
-
-    fn try_next_u32(&mut self) -> core::result::Result<u32, Self::Error> {
-        self.misused = true;
-        Ok(0)
-    }
-
-    fn try_next_u64(&mut self) -> core::result::Result<u64, Self::Error> {
-        self.misused = true;
-        Ok(0)
-    }
-
-    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> core::result::Result<(), Self::Error> {
-        if self.used || dst.len() != self.salt.len() {
-            self.misused = true;
-            dst.fill(0);
-        } else {
-            dst.copy_from_slice(self.salt);
-            self.used = true;
-        }
-        Ok(())
-    }
-}
-
-impl TryCryptoRng for ReplaySalt<'_> {}
-
-/// Argon2id (pqbox) of `secret` with `salt` (16 bytes) into a 256-bit key.
-pub fn argon2id(secret: &[u8], salt: &[u8], p: Argon2Params) -> Result<Key> {
-    p.check()?;
+fn argon2id_with(secret: &[u8], salt: &[u8], params: pqbox::password::Params) -> Result<Key> {
     if salt.len() != SALT_LEN {
         return Err(Error::format("vault", "Argon2 salt is not 16 bytes"));
     }
-    let params = pqbox::password::Params {
-        m_cost: p.m,
-        t_cost: p.t,
-        p_cost: p.p,
-    };
-    let mut replay = ReplaySalt {
-        salt,
-        used: false,
-        misused: false,
-    };
-    let phc = Zeroizing::new(
-        pqbox::password::hash_password(secret, params, &mut replay)
-            .map_err(|e| Error::format("vault", format!("Argon2: {e}")))?,
-    );
-    // `$argon2id$v=19$m=…,t=…,p=…$<salt>$<hash>` (PHC, unpadded standard base64).
-    let fields: Vec<&str> = phc.split('$').collect();
-    let (Some(phc_salt), Some(hash)) = (fields.get(4), fields.get(5)) else {
-        return Err(Error::format("vault", "Argon2: unexpected PHC string"));
-    };
-    if replay.misused || !replay.used || unb64(phc_salt)? != salt {
-        return Err(Error::format("vault", "Argon2: salt not applied"));
-    }
-    let raw = Zeroizing::new(unb64(hash)?);
-    let out: [u8; 32] = raw
-        .as_slice()
+    let key = pqbox::password::derive_key(secret, salt, params, 32)
+        .map_err(|e| Error::format("vault", format!("Argon2: {e}")))?;
+    let out: [u8; 32] = key
+        .as_bytes()
         .try_into()
         .map_err(|_| Error::format("vault", "Argon2: unexpected output length"))?;
     Ok(Zeroizing::new(out))
@@ -312,57 +239,58 @@ mod tests {
         assert!(open(&k, b"aad", &ct[..ct.len() - 1]).is_err());
     }
 
+    fn params(m_cost: u32, t_cost: u32) -> pqbox::password::Params {
+        pqbox::password::Params {
+            m_cost,
+            t_cost,
+            p_cost: 1,
+        }
+    }
+
     #[test]
     fn argon2id_is_deterministic_and_salt_bound() {
-        let a = argon2id(b"password", b"somesaltsomesalt", Argon2Params::TEST).unwrap();
-        let b = argon2id(b"password", b"somesaltsomesalt", Argon2Params::TEST).unwrap();
-        let c = argon2id(b"password", b"somesaltsomesalT", Argon2Params::TEST).unwrap();
-        let d = argon2id(b"passworD", b"somesaltsomesalt", Argon2Params::TEST).unwrap();
+        let a = argon2id(b"password", b"somesaltsomesalt").unwrap();
+        let b = argon2id(b"password", b"somesaltsomesalt").unwrap();
+        let c = argon2id(b"password", b"somesaltsomesalT").unwrap();
+        let d = argon2id(b"passworD", b"somesaltsomesalt").unwrap();
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_ne!(a, d);
-        assert!(
-            argon2id(
-                b"x",
-                b"somesaltsomesalt",
-                Argon2Params { m: 64, t: 1, p: 4 }
-            )
-            .is_err()
-        );
-        assert!(argon2id(b"x", b"short", Argon2Params::TEST).is_err());
-        assert!(
-            argon2id(
-                b"x",
-                b"somesaltsomesalt",
-                Argon2Params {
-                    m: 512 * 1024,
-                    t: 2,
-                    p: 1
-                }
-            )
-            .is_err()
+        assert!(argon2id(b"x", b"short").is_err());
+        // Above pqbox's limits: refused before anything is allocated.
+        assert!(argon2id_with(b"x", b"somesaltsomesalt", params(512 * 1024, 2)).is_err());
+        assert_eq!(
+            (ARGON2.m_cost, ARGON2.t_cost, ARGON2.p_cost),
+            (65_536, 3, 1)
         );
     }
 
-    /// RFC 9106's Argon2id vector uses a secret and associated data, which pqbox's password API
-    /// does not take, so these answers come from an independent implementation (OpenSSL 3.5,
-    /// Node's `crypto.argon2Sync`): the key derived through pqbox is plain Argon2id v1.3.
+    /// Known answers from an independent implementation (OpenSSL 3.5, Node's
+    /// `crypto.argon2Sync`): the key derived through pqbox is plain Argon2id v1.3, so a change
+    /// that altered derived keys (and locked every vault out) fails here. The last one uses the
+    /// costs of the current formats.
     #[test]
     fn argon2id_known_answers() {
-        let k = argon2id(b"password", b"somesaltsomesalt", Argon2Params::TEST).unwrap();
+        let hex = |k: Key| data_encoding::HEXLOWER.encode(k.as_ref());
+        let k = argon2id_with(b"password", b"somesaltsomesalt", params(64, 1)).unwrap();
         assert_eq!(
-            data_encoding::HEXLOWER.encode(k.as_ref()),
+            hex(k),
             "e793d64ef75d58f503d4631b2b149f7f80127c5f3993d89b1c9b781e51d0b413"
         );
-        let k = argon2id(
+        let k = argon2id_with(
             b"correct horse battery staple",
             &[0xa5; 16],
-            Argon2Params::KEY,
+            params(19_456, 2),
         )
         .unwrap();
         assert_eq!(
-            data_encoding::HEXLOWER.encode(k.as_ref()),
+            hex(k),
             "5e4ea96b30c59933732a981dd6ea518818505842499bf1f351901e6ff58b0879"
+        );
+        let k = argon2id_with(b"golden password", &[0x5a; 16], ARGON2).unwrap();
+        assert_eq!(
+            hex(k),
+            "fc31ccb35b9dea63e0a38218b8136c5fb6a603229e072d09b3b5889d2832d65c"
         );
     }
 

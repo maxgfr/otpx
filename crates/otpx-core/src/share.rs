@@ -1,20 +1,21 @@
 //! Sharing accounts (or a device setup) outside the vault. All the cryptography is
 //! [pqbox](https://github.com/maxgfr/pqbox)'s.
 //!
-//! * **Links**: `https://…/otpx/#s=2.<ciphertext>.<key>`. Everything is in the URL
+//! * **Links**: `https://…/otpx/#s=3.<ciphertext>.<key>`. Everything is in the URL
 //!   fragment, which browsers never send to the server; the key is random per link and the
 //!   ciphertext is a pqbox XChaCha20-Poly1305 one. An optional passphrase (sent another way) is
 //!   mixed into the key with Argon2id. Without a server, a link cannot be destroyed after use:
 //!   the expiry is checked when it opens.
 //! * **Boxes**: pqbox sealed boxes (`pqbox-max`: ML-KEM-1024 + ECDH P-384, HKDF-SHA-256,
 //!   XChaCha20-Poly1305) to a vault's public key (`otpx id`), one base64 line per recipient,
-//!   readable by `otpx receive` (or, for one recipient, `pqbox open`).
+//!   readable by `otpx receive`. Inside each box, a format version byte ([`BOX_VERSION`])
+//!   precedes the JSON.
 //! * QR codes of single accounts live in [`crate::qr`] and [`crate::uri`].
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::crypto::{self, Argon2Params, b64url, unb64};
+use crate::crypto::{self, b64url, unb64};
 use crate::model::{Entry, Identity};
 use crate::{Error, Result};
 
@@ -66,15 +67,22 @@ impl Share {
     }
 }
 
-const AAD: &[u8] = b"otpx-share:v2";
+const AAD: &[u8] = b"otpx/v3/share-link";
+
+/// Version byte in front of the JSON inside a share box.
+pub const BOX_VERSION: u8 = 3;
 
 fn link_key(raw: &[u8], passphrase: Option<(&str, &[u8])>) -> Result<crypto::Key> {
     match passphrase {
-        None => Ok(crypto::hkdf(raw, b"", b"otpx share link v2")),
+        None => Ok(crypto::hkdf(raw, b"", b"otpx/v3/share-link-key")),
         Some((pass, salt)) => {
-            let stretched = crypto::argon2id(pass.as_bytes(), salt, Argon2Params::KEY)?;
+            let stretched = crypto::argon2id(pass.as_bytes(), salt)?;
             let ikm = Zeroizing::new([raw, stretched.as_ref()].concat());
-            Ok(crypto::hkdf(&ikm, salt, b"otpx share link v2 passphrase"))
+            Ok(crypto::hkdf(
+                &ikm,
+                salt,
+                b"otpx/v3/share-link-passphrase-key",
+            ))
         }
     }
 }
@@ -82,21 +90,21 @@ fn link_key(raw: &[u8], passphrase: Option<(&str, &[u8])>) -> Result<crypto::Key
 /// A share link under `base` (e.g. [`DEFAULT_BASE`]).
 pub fn create_link(base: &str, share: &Share, passphrase: Option<&str>) -> Result<String> {
     let raw = Zeroizing::new(crypto::random_bytes(32)?);
-    let salt = crypto::random_bytes(crypto::SALT_LEN)?;
+    let salt = crypto::new_salt();
     let pass = passphrase.filter(|p| !p.is_empty());
     let key = link_key(&raw, pass.map(|p| (p, salt.as_slice())))?;
     let plain = Zeroizing::new(serde_json::to_vec(share).expect("share serializes"));
     let blob = b64url(&crypto::seal(&key, AAD, &plain)?);
     let base = base.split('#').next().unwrap_or(base);
     Ok(match pass {
-        None => format!("{base}#s=2.{blob}.{}", b64url(&raw)),
-        Some(_) => format!("{base}#s=2p.{}.{blob}.{}", b64url(&salt), b64url(&raw)),
+        None => format!("{base}#s=3.{blob}.{}", b64url(&raw)),
+        Some(_) => format!("{base}#s=3p.{}.{blob}.{}", b64url(&salt), b64url(&raw)),
     })
 }
 
 /// True when the link needs a passphrase.
 pub fn link_needs_passphrase(link: &str) -> bool {
-    fragment(link).is_some_and(|f| f.starts_with("2p."))
+    fragment(link).is_some_and(|f| f.starts_with("3p."))
 }
 
 fn fragment(link: &str) -> Option<&str> {
@@ -109,12 +117,12 @@ pub fn open_link(link: &str, passphrase: Option<&str>, now_ms: u64) -> Result<Sh
     let f = fragment(link.trim()).ok_or_else(|| Error::format("share link", "no #s= part"))?;
     let parts: Vec<&str> = f.split('.').collect();
     let (salt, blob, raw) = match parts.as_slice() {
-        ["2", blob, raw] => (None, *blob, *raw),
-        ["2p", salt, blob, raw] => (Some(unb64(salt)?), *blob, *raw),
-        [v, ..] if v.starts_with('1') => {
+        ["3", blob, raw] => (None, *blob, *raw),
+        ["3p", salt, blob, raw] => (Some(unb64(salt)?), *blob, *raw),
+        [v, ..] if v.starts_with('1') || v.starts_with('2') => {
             return Err(Error::format(
                 "share link",
-                "made by an older otpx (before pqbox): ask for a new link",
+                "made by an older otpx: ask for a new link",
             ));
         }
         _ => return Err(Error::format("share link", "truncated or unknown version")),
@@ -187,7 +195,8 @@ pub fn box_encrypt(recipients: &[&str], share: &Share) -> Result<String> {
     if rs.is_empty() {
         return Err(Error::Entry("no recipient".into()));
     }
-    let plain = Zeroizing::new(serde_json::to_vec(share).expect("share serializes"));
+    let mut plain = Zeroizing::new(vec![BOX_VERSION]);
+    plain.extend(serde_json::to_vec(share).expect("share serializes"));
     let mut out = String::new();
     for r in &rs {
         out.push_str(&crypto::b64(&crypto::seal_to(r, &plain)?));
@@ -213,8 +222,14 @@ pub fn box_decrypt(identities: &[Identity], data: &[u8], now_ms: u64) -> Result<
     for b in &boxes {
         for k in &keys {
             if let Ok(plain) = crypto::open_box(k, b) {
+                let Some((&BOX_VERSION, json)) = plain.split_first() else {
+                    return Err(Error::format(
+                        "share box",
+                        "unknown version (made by another otpx version)",
+                    ));
+                };
                 let share: Share =
-                    serde_json::from_slice(&plain).map_err(|e| Error::format("share", e))?;
+                    serde_json::from_slice(json).map_err(|e| Error::format("share", e))?;
                 return share.check(now_ms);
             }
         }
@@ -233,7 +248,7 @@ mod tests {
     #[test]
     fn link_round_trip() {
         let link = create_link(DEFAULT_BASE, &sample(), None).unwrap();
-        assert!(link.starts_with("https://maxgfr.github.io/otpx/#s=2."));
+        assert!(link.starts_with("https://maxgfr.github.io/otpx/#s=3."));
         assert!(!link_needs_passphrase(&link));
         assert_eq!(open_link(&link, None, 1).unwrap(), sample());
         let frag = link.split_once('#').unwrap().1;
@@ -310,11 +325,27 @@ mod tests {
 
     #[test]
     fn old_links_are_refused() {
-        assert!(
-            open_link("https://maxgfr.github.io/otpx/#s=1.abc.def", None, 1)
-                .unwrap_err()
-                .to_string()
-                .contains("older otpx")
-        );
+        for f in ["s=1.abc.def", "s=2.abc.def", "s=2p.salt.abc.def"] {
+            assert!(
+                open_link(&format!("https://maxgfr.github.io/otpx/#{f}"), None, 1)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("older otpx"),
+                "{f}"
+            );
+        }
+        assert!(open_link("#s=9.abc.def", None, 1).is_err());
+    }
+
+    /// A box whose content does not start with this format's version byte (an otpx 0.3 box
+    /// held bare JSON) is refused, not misread.
+    #[test]
+    fn boxes_of_another_version_are_refused() {
+        let me = new_identity(1).unwrap();
+        let pk = parse_recipient(&me.public).unwrap();
+        let bare = serde_json::to_vec(&sample()).unwrap();
+        let old = crypto::b64(&crypto::seal_to(&pk, &bare).unwrap());
+        let e = box_decrypt(std::slice::from_ref(&me), old.as_bytes(), 1).unwrap_err();
+        assert!(e.to_string().contains("version"), "{e}");
     }
 }

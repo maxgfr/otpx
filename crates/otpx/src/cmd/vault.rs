@@ -2,22 +2,12 @@
 
 use std::process::ExitCode;
 
-use otpx_core::crypto::Argon2Params;
 use otpx_core::vault::Unlocked;
 use serde_json::json;
 
 use crate::config::UnlockMode;
 use crate::session::{self, Session, read_secret};
 use crate::{Ctx, core_failure, exit, fail, human_duration, now_ms, parse_duration, touchid, ui};
-
-/// Argon2 cost of new vaults (`OTPX_TEST_FAST_KDF=1` lowers it for tests only).
-pub fn kdf_params() -> Argon2Params {
-    if std::env::var_os("OTPX_TEST_FAST_KDF").is_some() {
-        Argon2Params::TEST
-    } else {
-        Argon2Params::PASSWORD
-    }
-}
 
 /// `otpx init`.
 #[derive(Debug, clap::Args)]
@@ -103,7 +93,7 @@ pub fn init(a: InitArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     }
     let now = now_ms();
     let device = ctx.config().device_id;
-    let created = Unlocked::create(&pw, kdf_params(), now, &device).map_err(core_failure)?;
+    let created = Unlocked::create(&pw, now, &device).map_err(core_failure)?;
     let mut vault = created.vault;
     vault
         .data
@@ -325,7 +315,7 @@ pub fn passwd(a: PasswdArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     }
     session::sync_before_rotation(ctx, &mut s);
     s.vault
-        .set_password(&pw, kdf_params(), now_ms(), &ctx.config().device_id)
+        .set_password(&pw, now_ms(), &ctx.config().device_id)
         .map_err(core_failure)?;
     session::save(ctx, &mut s)?;
     ctx.ui.emit("password_changed", json!({}));
