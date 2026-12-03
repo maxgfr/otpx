@@ -18,7 +18,6 @@ function otpx(home: string, args: string[], input?: string): { code: number; out
       OTPX_CONFIG_DIR: join(home, 'cfg'),
       OTPX_DATA_DIR: join(home, 'data'),
       OTPX_KEYCHAIN: '0',
-      OTPX_TEST_FAST_KDF: '1',
       OTPX_NO_INPUT: '1',
       NO_COLOR: '1',
       OTPX_NOW: '1234567890',

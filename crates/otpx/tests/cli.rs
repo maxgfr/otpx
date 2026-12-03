@@ -28,7 +28,6 @@ impl Device {
             .env("OTPX_CONFIG_DIR", self.dir.join("cfg"))
             .env("OTPX_DATA_DIR", self.dir.join("data"))
             .env("OTPX_KEYCHAIN", "0")
-            .env("OTPX_TEST_FAST_KDF", "1")
             .env("OTPX_NO_INPUT", "1")
             .env("NO_COLOR", "1");
         c

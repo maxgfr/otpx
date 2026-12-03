@@ -91,7 +91,7 @@ test('create, add, read codes, edit, share, lock and unlock', async ({ page, con
   await page.getByRole('link', { name: 'Share' }).click();
   await page.getByRole('button', { name: 'Make the link' }).click();
   const link = await page.locator('input.link-out').inputValue();
-  expect(link).toMatch(/#s=2\./);
+  expect(link).toMatch(/#s=3\./);
   await shot(page, '09-share');
 
   for (const [route, name] of [

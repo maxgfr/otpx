@@ -272,8 +272,7 @@ fn uris_inside_other_text() {
 
 #[test]
 fn otpx_vault_import_and_paper() {
-    let mut c =
-        crate::vault::Unlocked::create("pw", crate::crypto::Argon2Params::TEST, 1, "d").unwrap();
+    let mut c = crate::vault::Unlocked::create("pw", 1, "d").unwrap();
     for e in samples() {
         c.vault.data.add(e, 1, "d").unwrap();
     }

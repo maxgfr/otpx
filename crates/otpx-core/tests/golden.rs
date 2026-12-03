@@ -2,7 +2,6 @@
 //! golden`) that every build must still open with the same codes, natively and in wasm
 //! (`crates/otpx-wasm/tests/golden.rs`, `web/test/golden.test.ts`).
 
-use otpx_core::crypto::Argon2Params;
 use otpx_core::model::{Entry, Kind};
 use otpx_core::vault::{Unlocked, VaultFile};
 
@@ -43,8 +42,18 @@ fn golden_vault_opens_with_the_same_codes() {
     }
 }
 
+/// Old data: the golden vault of otpx 0.3 (format version 2, before the format-fixed Argon2id
+/// costs and the `otpx/v3/…` labels) is refused with a message that says why, never misread.
+#[test]
+fn older_vault_formats_are_refused() {
+    let text = std::fs::read_to_string(format!("{DIR}/vault-v2.otpx")).unwrap();
+    let e = VaultFile::parse(&text).unwrap_err().to_string();
+    assert!(e.contains("version 2 is an older format"), "{e}");
+    assert!(!VaultFile::sniff(&text) || VaultFile::parse(&text).is_err());
+}
+
 fn write() {
-    let c = Unlocked::create(PASSWORD, Argon2Params::KEY, 1_700_000_000_000, "golden").unwrap();
+    let c = Unlocked::create(PASSWORD, 1_700_000_000_000, "golden").unwrap();
     let mut v = c.vault;
     let mut add = |issuer: &str, account: &str, secret: &[u8], f: &dyn Fn(&mut Entry)| {
         let mut e = Entry::new(issuer, account, secret.to_vec());
