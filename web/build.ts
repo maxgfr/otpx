@@ -64,7 +64,8 @@ writeFileSync(
     {
       name: 'otpx',
       short_name: 'otpx',
-      description: 'Your 2FA codes in an encrypted vault you keep where you choose.',
+      description:
+        'Your 2FA codes in a vault with post-quantum hybrid encryption (pqbox), kept where you choose.',
       start_url: './',
       scope: './',
       display: 'standalone',

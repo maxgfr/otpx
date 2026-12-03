@@ -28,6 +28,12 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
+/// Hex SHA-256 (pqbox) of `text`: the version of a synced file, to detect changes.
+#[wasm_bindgen(js_name = contentVersion)]
+pub fn content_version(text: &str) -> String {
+    otpx_core::crypto::sha256_hex(text.as_bytes())
+}
+
 /// True when `text` is an otpx vault file.
 #[wasm_bindgen(js_name = isVault)]
 pub fn is_vault(text: &str) -> bool {
@@ -131,7 +137,10 @@ impl Vault {
     pub fn create(password: &str, now: f64, device: &str) -> Result<Vault, JsError> {
         let c = Unlocked::create(password, Argon2Params::PASSWORD, ms(now), device).map_err(err)?;
         let mut inner = c.vault;
-        inner.data.identities.push(share::new_identity(ms(now)));
+        inner
+            .data
+            .identities
+            .push(share::new_identity(ms(now)).map_err(err)?);
         Ok(Vault {
             inner,
             recovery: Some(c.recovery_code),
@@ -613,46 +622,43 @@ impl Vault {
         self.absorb_import(got, now, device)
     }
 
-    /// Opens an age share with this vault's identities and adds its accounts.
-    #[wasm_bindgen(js_name = receiveAge)]
-    pub fn receive_age(
-        &mut self,
-        armored: &str,
-        now: f64,
-        device: &str,
-    ) -> Result<String, JsError> {
-        let s = share::age_decrypt(&self.inner.data.identities, armored.as_bytes(), ms(now))
+    /// Opens a share box (pqbox sealed boxes) with this vault's identities and adds its
+    /// accounts.
+    #[wasm_bindgen(js_name = receiveBox)]
+    pub fn receive_box(&mut self, text: &str, now: f64, device: &str) -> Result<String, JsError> {
+        let s = share::box_decrypt(&self.inner.data.identities, text.as_bytes(), ms(now))
             .map_err(err)?;
         let got = formats::Imported {
-            format: "age",
+            format: "share box",
             entries: s.entries,
             ..Default::default()
         };
         self.absorb_import(got, now, device)
     }
 
-    /// The age file of accounts `ids` for `recipients` (JSON array of age1… keys).
-    #[wasm_bindgen(js_name = shareAge)]
-    pub fn share_age(&self, ids: &str, recipients: &str) -> Result<String, JsError> {
+    /// The share box of accounts `ids` for `recipients` (JSON array of base64 pqbox-max KEM
+    /// public keys).
+    #[wasm_bindgen(js_name = shareBox)]
+    pub fn share_box(&self, ids: &str, recipients: &str) -> Result<String, JsError> {
         let picked = self.pick(ids)?;
         let r: Vec<String> = serde_json::from_str(recipients).map_err(err)?;
         let refs: Vec<&str> = r.iter().map(String::as_str).collect();
-        share::age_encrypt(&refs, &share::Share::accounts(&picked, 0)).map_err(err)
+        share::box_encrypt(&refs, &share::Share::accounts(&picked, 0)).map_err(err)
     }
 
-    /// This vault's public age key (created on first use).
-    pub fn identity(&mut self, now: f64) -> String {
+    /// This vault's public key for share boxes (a base64 pqbox-max KEM public key, created on
+    /// first use).
+    pub fn identity(&mut self, now: f64) -> Result<String, JsError> {
         if self.inner.data.identities.is_empty() {
-            self.inner
-                .data
-                .identities
-                .push(share::new_identity(ms(now)));
+            let id = share::new_identity(ms(now)).map_err(err)?;
+            self.inner.data.identities.push(id);
         }
-        self.inner
+        Ok(self
+            .inner
             .data
             .primary_identity()
             .map(|i| i.public.clone())
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     /// Synced settings `{auto_lock_secs, clipboard_clear_secs}`.

@@ -13,7 +13,7 @@ const en = {
   'search.placeholder': 'Search',
   'welcome.title': 'otpx',
   'welcome.lead':
-    'An encrypted vault only you can open, kept where you choose: a private GitHub repository, a gist or a file. The same vault opens in the otpx terminal app.',
+    'An encrypted vault only you can open (post-quantum hybrid encryption: ML-KEM-1024 + P-384, XChaCha20-Poly1305), kept where you choose: a private GitHub repository, a gist or a file. The same vault opens in the otpx terminal app.',
   'welcome.create': 'Create a vault',
   'welcome.create.hint': 'A master password, then a recovery code to write down.',
   'welcome.github': 'Get my vault from GitHub',
@@ -311,7 +311,7 @@ const de: Record<Key, string> = {
   'search.placeholder': 'Suchen',
   'welcome.title': 'otpx',
   'welcome.lead':
-    'Ein verschlüsselter Tresor, den nur Sie öffnen können, gespeichert, wo Sie wollen: in einem privaten GitHub-Repository, einem Gist oder einer Datei. Derselbe Tresor öffnet sich auch in der otpx-Terminal-App.',
+    'Ein verschlüsselter Tresor, den nur Sie öffnen können (hybride Post-Quanten-Verschlüsselung: ML-KEM-1024 + P-384, XChaCha20-Poly1305), gespeichert, wo Sie wollen: in einem privaten GitHub-Repository, einem Gist oder einer Datei. Derselbe Tresor öffnet sich auch in der otpx-Terminal-App.',
   'welcome.create': 'Tresor erstellen',
   'welcome.create.hint': 'Ein Master-Passwort, dann ein Wiederherstellungscode zum Aufschreiben.',
   'welcome.github': 'Meinen Tresor von GitHub laden',

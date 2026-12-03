@@ -360,15 +360,24 @@ fn imports_exports_and_shares() {
         .status
         .success()
     );
-    // Share link and age.
+    // Share link and share box.
     let c = Device::new(t.path(), "c");
     c.init();
     let link = a.ok(&["share", "link", "github", "--expires", "10m"]);
     c.ok(&["receive", link.trim(), "--yes"]);
     assert_eq!(c.labels(), vec!["GitHub (me)"]);
     let key = c.ok(&["id"]);
-    let age = a.ok(&["share", "age", "aws", "--to", key.trim()]);
-    c.stdin(&["receive", "-", "--yes"], &age);
+    let shared = a.ok(&["share", "box", "aws", "--to", key.trim()]);
+    // Not for this vault's key: refused.
+    assert!(
+        !a.stdin(&["receive", "-", "--yes"], &shared)
+            .status
+            .success()
+    );
+    let key_file = t.path().join("c.pub");
+    std::fs::write(&key_file, &key).unwrap();
+    let shared = a.ok(&["share", "box", "aws", "--to", key_file.to_str().unwrap()]);
+    c.stdin(&["receive", "-", "--yes"], &shared);
     assert_eq!(c.labels(), vec!["AWS (root)", "GitHub (me)"]);
     // Expired links refuse to open.
     let old = a

@@ -6,8 +6,9 @@
   `otpx receive '<link>'`. Without a server a link cannot be revoked: whoever
   has it can add the account until it expires. A passphrase (asked in the
   terminal, so the user runs it) adds a second factor sent another way.
-- **age** (`otpx share age <query…> --to age1… [--out file]`): for someone who
-  gave their key (`otpx id` prints yours). They run `otpx receive file.age`.
+- **Share box** (`otpx share box <query…> --to <key or key file> [--out file]`):
+  a pqbox-max sealed box (post-quantum ML-KEM-1024 + ECDH P-384) for someone who
+  gave their public key (`otpx id` prints yours). They run `otpx receive <file>`.
 - **QR code** (`otpx share qr <query>`): for an authenticator app on a phone in
   the same room; it shows the secret, so only on the user's request.
 

@@ -21,8 +21,7 @@ impl Folder {
 }
 
 fn version(content: &str) -> Version {
-    let d = <sha2::Sha256 as sha2::Digest>::digest(content.as_bytes());
-    data_encoding::HEXLOWER.encode(&d)
+    otpx_core::crypto::sha256_hex(content.as_bytes())
 }
 
 impl Backend for Folder {

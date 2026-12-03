@@ -9,7 +9,8 @@ metadata:
 # otpx
 
 otpx keeps OTP accounts (TOTP, HOTP, Steam) in one encrypted vault file
-(`~/.local/share/otpx/vault.otpx`, Argon2id + XChaCha20-Poly1305) and syncs it
+(`~/.local/share/otpx/vault.otpx`, pqbox: ML-KEM-1024 + P-384 key slots, Argon2id,
+XChaCha20-Poly1305) and syncs it
 to the user's private GitHub repo, a gist or a folder. The same vault opens in
 the terminal (`otpx`), at https://maxgfr.github.io/otpx/ and with `otpx web`.
 If `otpx` is missing: `brew install maxgfr/tap/otpx`.

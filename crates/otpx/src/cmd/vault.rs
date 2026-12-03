@@ -108,7 +108,7 @@ pub fn init(a: InitArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     vault
         .data
         .identities
-        .push(otpx_core::share::new_identity(now));
+        .push(otpx_core::share::new_identity(now).map_err(core_failure)?);
     let mut s = Session {
         vault,
         how: "password",

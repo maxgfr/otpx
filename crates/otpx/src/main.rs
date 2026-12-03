@@ -74,8 +74,9 @@ Run `otpx` alone in a terminal for the interactive view.";
     name = "otpx",
     version,
     about = "Your 2FA codes in the terminal: an encrypted OTP vault, synced and shareable",
-    long_about = "Your 2FA codes in the terminal.\n\nAn encrypted vault (Argon2id + \
-                  XChaCha20-Poly1305) of TOTP, HOTP and Steam accounts, imported from Google \
+    long_about = "Your 2FA codes in the terminal.\n\nAn encrypted vault (pqbox: post-quantum \
+                  ML-KEM-1024 + P-384 key slots, Argon2id, XChaCha20-Poly1305) of TOTP, HOTP \
+                  and Steam accounts, imported from Google \
                   Authenticator, Microsoft Authenticator, Aegis, 2FAS, andOTP, Bitwarden or \
                   any otpauth:// QR code, synced through a private GitHub repo, a gist or a \
                   folder, and opened the same way at https://maxgfr.github.io/otpx/.",
@@ -142,11 +143,11 @@ enum Command {
     Backup(cmd::io::BackupArgs),
     /// Sync with the remotes, or set them up (GitHub repo, gist, folder)
     Sync(cmd::sync::SyncArgs),
-    /// Share accounts: encrypted link, age file or QR code
+    /// Share accounts: encrypted link, share box (pqbox) or QR code
     Share(cmd::share::ShareArgs),
-    /// Open a share link or age file and import what it holds
+    /// Open a share link or share box and import what it holds
     Receive(cmd::share::ReceiveArgs),
-    /// This vault's public key for age shares (age1…)
+    /// This vault's public key for share boxes (pqbox-max)
     Id,
     /// Make a link that sets up another device (sync remotes and tokens)
     Link(cmd::share::LinkArgs),

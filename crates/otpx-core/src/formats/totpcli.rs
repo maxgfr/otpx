@@ -20,7 +20,7 @@ pub(crate) fn age_decrypt_passphrase(bytes: &[u8], password: &str) -> Result<Zer
     let dec = age::Decryptor::new(reader).map_err(|e| Error::format(NAME, e))?;
     if !dec.is_scrypt() {
         return Err(Error::Unsupported(
-            "age files for a public key (use `otpx receive`)".into(),
+            "age files for a public key (only passphrase-protected totp-cli files)".into(),
         ));
     }
     let mut id = age::scrypt::Identity::new(age::secrecy::SecretString::from(password.to_owned()));
