@@ -1,14 +1,15 @@
-//! Sharing accounts (or a device setup) outside the vault.
+//! Sharing accounts (or a device setup) outside the vault. All the cryptography is
+//! [pqbox](https://github.com/maxgfr/pqbox)'s.
 //!
-//! * **Links**: `https://…/otpx/#s=1.<ciphertext>.<key>`. Everything is in the URL
-//!   fragment, which browsers never send to the server; the key is random per link. An
-//!   optional passphrase (sent another way) is mixed into the key with Argon2id. Without
-//!   a server, a link cannot be destroyed after use: the expiry is checked when it opens.
-//! * **age**: encrypted to an `age1…` public key, readable by `otpx receive` or the `age`
-//!   tool, for when the recipient has an identity.
+//! * **Links**: `https://…/otpx/#s=2.<ciphertext>.<key>`. Everything is in the URL
+//!   fragment, which browsers never send to the server; the key is random per link and the
+//!   ciphertext is a pqbox XChaCha20-Poly1305 one. An optional passphrase (sent another way) is
+//!   mixed into the key with Argon2id. Without a server, a link cannot be destroyed after use:
+//!   the expiry is checked when it opens.
+//! * **Boxes**: pqbox sealed boxes (`pqbox-max`: ML-KEM-1024 + ECDH P-384, HKDF-SHA-256,
+//!   XChaCha20-Poly1305) to a vault's public key (`otpx id`), one base64 line per recipient,
+//!   readable by `otpx receive` (or, for one recipient, `pqbox open`).
 //! * QR codes of single accounts live in [`crate::qr`] and [`crate::uri`].
-
-use std::io::{Read, Write};
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -65,15 +66,15 @@ impl Share {
     }
 }
 
-const AAD: &[u8] = b"otpx-share:v1";
+const AAD: &[u8] = b"otpx-share:v2";
 
 fn link_key(raw: &[u8], passphrase: Option<(&str, &[u8])>) -> Result<crypto::Key> {
     match passphrase {
-        None => Ok(crypto::hkdf(raw, b"", b"otpx share link v1")),
+        None => Ok(crypto::hkdf(raw, b"", b"otpx share link v2")),
         Some((pass, salt)) => {
             let stretched = crypto::argon2id(pass.as_bytes(), salt, Argon2Params::KEY)?;
             let ikm = Zeroizing::new([raw, stretched.as_ref()].concat());
-            Ok(crypto::hkdf(&ikm, salt, b"otpx share link v1 passphrase"))
+            Ok(crypto::hkdf(&ikm, salt, b"otpx share link v2 passphrase"))
         }
     }
 }
@@ -81,22 +82,21 @@ fn link_key(raw: &[u8], passphrase: Option<(&str, &[u8])>) -> Result<crypto::Key
 /// A share link under `base` (e.g. [`DEFAULT_BASE`]).
 pub fn create_link(base: &str, share: &Share, passphrase: Option<&str>) -> Result<String> {
     let raw = Zeroizing::new(crypto::random_bytes(32)?);
-    let salt = crypto::random_bytes(16)?;
+    let salt = crypto::random_bytes(crypto::SALT_LEN)?;
     let pass = passphrase.filter(|p| !p.is_empty());
     let key = link_key(&raw, pass.map(|p| (p, salt.as_slice())))?;
     let plain = Zeroizing::new(serde_json::to_vec(share).expect("share serializes"));
-    let (nonce, ct) = crypto::seal(&key, AAD, &plain)?;
-    let blob = b64url(&[nonce, ct].concat());
+    let blob = b64url(&crypto::seal(&key, AAD, &plain)?);
     let base = base.split('#').next().unwrap_or(base);
     Ok(match pass {
-        None => format!("{base}#s=1.{blob}.{}", b64url(&raw)),
-        Some(_) => format!("{base}#s=1p.{}.{blob}.{}", b64url(&salt), b64url(&raw)),
+        None => format!("{base}#s=2.{blob}.{}", b64url(&raw)),
+        Some(_) => format!("{base}#s=2p.{}.{blob}.{}", b64url(&salt), b64url(&raw)),
     })
 }
 
 /// True when the link needs a passphrase.
 pub fn link_needs_passphrase(link: &str) -> bool {
-    fragment(link).is_some_and(|f| f.starts_with("1p."))
+    fragment(link).is_some_and(|f| f.starts_with("2p."))
 }
 
 fn fragment(link: &str) -> Option<&str> {
@@ -109,8 +109,14 @@ pub fn open_link(link: &str, passphrase: Option<&str>, now_ms: u64) -> Result<Sh
     let f = fragment(link.trim()).ok_or_else(|| Error::format("share link", "no #s= part"))?;
     let parts: Vec<&str> = f.split('.').collect();
     let (salt, blob, raw) = match parts.as_slice() {
-        ["1", blob, raw] => (None, *blob, *raw),
-        ["1p", salt, blob, raw] => (Some(unb64(salt)?), *blob, *raw),
+        ["2", blob, raw] => (None, *blob, *raw),
+        ["2p", salt, blob, raw] => (Some(unb64(salt)?), *blob, *raw),
+        [v, ..] if v.starts_with('1') => {
+            return Err(Error::format(
+                "share link",
+                "made by an older otpx (before pqbox): ask for a new link",
+            ));
+        }
         _ => return Err(Error::format("share link", "truncated or unknown version")),
     };
     let raw = Zeroizing::new(unb64(raw)?);
@@ -123,12 +129,7 @@ pub fn open_link(link: &str, passphrase: Option<&str>, now_ms: u64) -> Result<Sh
             link_key(&raw, Some((p, s)))?
         }
     };
-    let blob = unb64(blob)?;
-    if blob.len() < crypto::NONCE_LEN + 16 {
-        return Err(Error::format("share link", "truncated"));
-    }
-    let (nonce, ct) = blob.split_at(crypto::NONCE_LEN);
-    let plain = crypto::open(&key, nonce, AAD, ct)?;
+    let plain = crypto::open(&key, AAD, &unb64(blob)?)?;
     let share: Share = serde_json::from_slice(&plain).map_err(|e| Error::format("share", e))?;
     // A device setup redirects sync: never accept one that anyone holding the link could open.
     if share.device.is_some() && salt.is_none() {
@@ -140,74 +141,85 @@ pub fn open_link(link: &str, passphrase: Option<&str>, now_ms: u64) -> Result<Sh
     share.check(now_ms)
 }
 
-/// A new age X25519 identity.
-pub fn new_identity(now_ms: u64) -> Identity {
-    use age::secrecy::ExposeSecret;
-    let id = age::x25519::Identity::generate();
-    Identity {
-        secret: id.to_string().expose_secret().to_owned(),
-        public: id.to_public().to_string(),
+/// A new `pqbox-max` KEM identity (base64 pqbox encodings).
+pub fn new_identity(now_ms: u64) -> Result<Identity> {
+    let sk = crypto::new_kem_key()?;
+    Ok(Identity {
+        secret: crypto::b64(&sk.to_bytes()),
+        public: crypto::b64(&sk.public_key().to_bytes()),
         created: now_ms,
-    }
+    })
 }
 
-/// Checks an `age1…` recipient.
-pub fn parse_recipient(text: &str) -> Result<age::x25519::Recipient> {
-    text.trim()
-        .parse::<age::x25519::Recipient>()
-        .map_err(|e| Error::format("age recipient", e))
+/// Checks a recipient: a `pqbox-max` KEM public key in base64 (as `otpx id` or
+/// `pqbox keygen kem` print it).
+pub fn parse_recipient(text: &str) -> Result<pqbox::kem::PublicKey> {
+    let bytes = unb64(text.trim()).map_err(|_| Error::format("public key", "not base64"))?;
+    crypto::kem_public(&bytes)
 }
 
-/// Encrypts a share to age recipients, ASCII-armored.
-pub fn age_encrypt(recipients: &[&str], share: &Share) -> Result<String> {
-    let rs: Vec<age::x25519::Recipient> = recipients
+/// The pqbox sealed boxes of `bytes`' lines (base64), if that is what they are.
+fn boxes(text: &str) -> Option<Vec<Vec<u8>>> {
+    let out: Vec<Vec<u8>> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            unb64(l)
+                .ok()
+                .filter(|b| b.starts_with(b"PQB") && b.get(4) == Some(&0x21))
+        })
+        .collect::<Option<_>>()?;
+    (!out.is_empty()).then_some(out)
+}
+
+/// True when `text` looks like a share made by [`box_encrypt`] (pqbox sealed boxes).
+pub fn is_box(text: &str) -> bool {
+    boxes(text).is_some()
+}
+
+/// Encrypts a share to each recipient: one pqbox sealed box per line, in base64.
+pub fn box_encrypt(recipients: &[&str], share: &Share) -> Result<String> {
+    let rs: Vec<pqbox::kem::PublicKey> = recipients
         .iter()
         .map(|r| parse_recipient(r))
         .collect::<Result<_>>()?;
     if rs.is_empty() {
         return Err(Error::Entry("no recipient".into()));
     }
-    let enc = age::Encryptor::with_recipients(rs.iter().map(|r| r as &dyn age::Recipient))
-        .map_err(|e| Error::format("age", e))?;
-    let mut out = Vec::new();
-    let armor = age::armor::ArmoredWriter::wrap_output(&mut out, age::armor::Format::AsciiArmor)
-        .map_err(|e| Error::format("age", e))?;
-    let mut w = enc
-        .wrap_output(armor)
-        .map_err(|e| Error::format("age", e))?;
     let plain = Zeroizing::new(serde_json::to_vec(share).expect("share serializes"));
-    w.write_all(&plain).map_err(|e| Error::format("age", e))?;
-    w.finish()
-        .and_then(|a| a.finish())
-        .map_err(|e| Error::format("age", e))?;
-    String::from_utf8(out).map_err(|e| Error::format("age", e))
+    let mut out = String::new();
+    for r in &rs {
+        out.push_str(&crypto::b64(&crypto::seal_to(r, &plain)?));
+        out.push('\n');
+    }
+    Ok(out)
 }
 
-/// Opens an age share with any of `identities`.
-pub fn age_decrypt(identities: &[Identity], data: &[u8], now_ms: u64) -> Result<Share> {
-    let ids: Vec<age::x25519::Identity> = identities
+/// Opens a share made by [`box_encrypt`] with any of `identities`.
+pub fn box_decrypt(identities: &[Identity], data: &[u8], now_ms: u64) -> Result<Share> {
+    let keys: Vec<pqbox::kem::SecretKey> = identities
         .iter()
-        .filter_map(|i| i.secret.parse::<age::x25519::Identity>().ok())
+        .filter_map(|i| unb64(&i.secret).ok())
+        .filter_map(|b| crypto::kem_secret(&b).ok())
         .collect();
-    if ids.is_empty() {
+    if keys.is_empty() {
         return Err(Error::Entry(
             "this vault has no identity yet (`otpx id`)".into(),
         ));
     }
-    let dec = age::Decryptor::new(age::armor::ArmoredReader::new(data))
-        .map_err(|e| Error::format("age", e))?;
-    if dec.is_scrypt() {
-        return Err(Error::Unsupported(
-            "passphrase age files here (try `otpx import`)".into(),
-        ));
+    let text = std::str::from_utf8(data).map_err(|_| Error::format("share box", "not text"))?;
+    let boxes = boxes(text).ok_or_else(|| Error::format("share box", "not a pqbox sealed box"))?;
+    for b in &boxes {
+        for k in &keys {
+            if let Ok(plain) = crypto::open_box(k, b) {
+                let share: Share =
+                    serde_json::from_slice(&plain).map_err(|e| Error::format("share", e))?;
+                return share.check(now_ms);
+            }
+        }
     }
-    let mut r = dec
-        .decrypt(ids.iter().map(|i| i as &dyn age::Identity))
-        .map_err(|_| Error::Decrypt)?;
-    let mut plain = Zeroizing::new(Vec::new());
-    r.read_to_end(&mut plain).map_err(|_| Error::Decrypt)?;
-    let share: Share = serde_json::from_slice(&plain).map_err(|e| Error::format("share", e))?;
-    share.check(now_ms)
+    Err(Error::Decrypt)
 }
 
 #[cfg(test)]
@@ -221,7 +233,7 @@ mod tests {
     #[test]
     fn link_round_trip() {
         let link = create_link(DEFAULT_BASE, &sample(), None).unwrap();
-        assert!(link.starts_with("https://maxgfr.github.io/otpx/#s=1."));
+        assert!(link.starts_with("https://maxgfr.github.io/otpx/#s=2."));
         assert!(!link_needs_passphrase(&link));
         assert_eq!(open_link(&link, None, 1).unwrap(), sample());
         let frag = link.split_once('#').unwrap().1;
@@ -266,16 +278,43 @@ mod tests {
     }
 
     #[test]
-    fn age_round_trip() {
-        let me = new_identity(1);
-        let other = new_identity(2);
-        let armored = age_encrypt(&[&me.public], &sample()).unwrap();
-        assert!(armored.starts_with("-----BEGIN AGE ENCRYPTED FILE-----"));
+    fn box_round_trip() {
+        let me = new_identity(1).unwrap();
+        let other = new_identity(2).unwrap();
+        let text = box_encrypt(&[&me.public], &sample()).unwrap();
+        assert!(is_box(&text));
+        assert_eq!(text.lines().count(), 1);
         assert_eq!(
-            age_decrypt(&[other.clone(), me.clone()], armored.as_bytes(), 1).unwrap(),
+            box_decrypt(&[other.clone(), me.clone()], text.as_bytes(), 1).unwrap(),
             sample()
         );
-        assert!(age_decrypt(&[other], armored.as_bytes(), 1).is_err());
+        assert!(matches!(
+            box_decrypt(std::slice::from_ref(&other), text.as_bytes(), 1),
+            Err(Error::Decrypt)
+        ));
+        // Two recipients: one box each, both open.
+        let both = box_encrypt(&[&me.public, &other.public], &sample()).unwrap();
+        assert_eq!(both.lines().count(), 2);
+        assert!(box_decrypt(std::slice::from_ref(&other), both.as_bytes(), 1).is_ok());
+        assert!(box_decrypt(std::slice::from_ref(&me), both.as_bytes(), 1).is_ok());
+        // Tampering is refused.
+        let mut raw = unb64(text.trim()).unwrap();
+        let last = raw.len() - 1;
+        raw[last] ^= 1;
+        let bad = crypto::b64(&raw);
+        assert!(box_decrypt(std::slice::from_ref(&me), bad.as_bytes(), 1).is_err());
         assert!(parse_recipient("age1nope").is_err());
+        assert!(parse_recipient(&crypto::b64(b"PQB not a key")).is_err());
+        assert!(!is_box("hello"));
+    }
+
+    #[test]
+    fn old_links_are_refused() {
+        assert!(
+            open_link("https://maxgfr.github.io/otpx/#s=1.abc.def", None, 1)
+                .unwrap_err()
+                .to_string()
+                .contains("older otpx")
+        );
     }
 }

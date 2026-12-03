@@ -40,7 +40,6 @@ tiny_http = "0.12"
 open = "5.4"
 keyring-core = "1"
 data-encoding = "2.11"
-sha2 = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", features = ["keychain"] }

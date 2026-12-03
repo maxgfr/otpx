@@ -33,6 +33,7 @@ One Rust core runs the same code in the terminal, in the browser and in tests, s
 ## Capabilities and Constraints
 
 - TOTP (SHA1/256/512, any period and length), HOTP, Steam.
+- Encryption: pqbox's post-quantum hybrid suite `pqbox-max` (ML-KEM-1024 + ECDH P-384 key slots, XChaCha20-Poly1305), run by the Rust core in the CLI and in the browser.
 - Unlock: master password (Argon2id 64 MiB), recovery code, passkey PRF (biometrics), device-local PIN.
 - Sync: GitHub repository (Contents API), secret gist, local file, the local `otpx web` server; entry-level merge so nothing is lost.
 - Strict CSP via `<meta>` (no inline scripts or styles, no third-party origins except `api.github.com`), Trusted Types enforced: no `innerHTML`.

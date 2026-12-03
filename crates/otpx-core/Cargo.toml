@@ -17,18 +17,18 @@ default = []
 sqlite = ["dep:rusqlite"]
 
 [dependencies]
+# otpx's own cryptography (vault, keyring, shares): post-quantum suite pqbox-max.
+pqbox = "1"
+rand_core = "0.10"
+# RFC 4226/6238 HMAC-SHA1/SHA256/SHA512 (TOTP, HOTP, Steam) and the PBKDF2 of other apps'
+# backups: algorithms imposed by the services and formats, not chosen by otpx.
 hmac = "0.13"
 sha1 = "0.11"
 sha2 = "0.11"
-argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
-chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
-aes-gcm = { version = "0.11", default-features = false, features = ["alloc", "aes"] }
 scrypt = { version = "0.12", default-features = false }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
-hkdf = "0.13"
-x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = { version = "1.9", features = ["derive"] }
-getrandom = "0.4"
+getrandom = { version = "0.4", features = ["sys_rng"] }
 data-encoding = "2.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -36,16 +36,15 @@ prost = { version = "0.14", default-features = false, features = ["derive", "std
 rqrr = "0.11"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
-age = { version = "0.12", default-features = false, features = ["armor"] }
+# totp-cli credentials are age files with a scrypt passphrase (import only).
+age = { version = "0.13", default-features = false, features = ["armor"] }
 csv = "1.4"
 percent-encoding = "2.3"
 thiserror = "2"
 rusqlite = { version = "0.41", features = ["bundled"], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
-getrandom = { version = "0.4", features = ["wasm_js"] }
-# age reaches the 0.2 line through rand_core 0.6; browsers need its `js` backend too.
-getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom = { version = "0.4", features = ["sys_rng", "wasm_js"] }
 
 [dev-dependencies]
 proptest = "1.12"

@@ -312,13 +312,13 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
-/// An age X25519 identity, shared by every device of the vault so shares sent to it open
-/// anywhere.
+/// A `pqbox-max` KEM identity (ML-KEM-1024 + ECDH P-384), shared by every device of the vault
+/// so shares sealed to it open anywhere.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct Identity {
-    /// `AGE-SECRET-KEY-1…`.
+    /// The pqbox KEM secret key (base64).
     pub secret: String,
-    /// `age1…`.
+    /// The pqbox KEM public key (base64), what others seal shares to.
     #[zeroize(skip)]
     pub public: String,
     /// Creation time (ms); the oldest identity is the one others encrypt to.

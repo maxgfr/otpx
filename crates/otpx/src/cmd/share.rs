@@ -1,4 +1,4 @@
-//! Sharing: encrypted links, age files, device setup links, receiving them.
+//! Sharing: encrypted links, share boxes (pqbox sealed boxes), device setup links, receiving them.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -39,15 +39,15 @@ enum ShareCmd {
         #[arg(long)]
         qr: bool,
     },
-    /// An age file for someone's public key (`otpx id` on their side)
-    Age {
+    /// A share box for someone's public key (`otpx id` on their side): a pqbox-max sealed box
+    Box {
         /// Accounts to share
         #[arg(required = true)]
         queries: Vec<String>,
-        /// Recipient public key (age1…), repeatable
+        /// Recipient public key (base64, as `otpx id` prints it) or a file holding it, repeatable
         #[arg(long = "to", required = true)]
         to: Vec<String>,
-        /// Output file (default: stdout, ASCII-armored)
+        /// Output file (default: stdout, base64)
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
@@ -99,17 +99,21 @@ pub fn share(a: ShareArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                 ));
             }
         }
-        ShareCmd::Age { queries, to, out } => {
+        ShareCmd::Box { queries, to, out } => {
             let s = session::open(ctx)?;
             let entries = pick(&s.vault.data, &queries)?;
-            let recips: Vec<&str> = to.iter().map(String::as_str).collect();
-            let armored =
-                share::age_encrypt(&recips, &Share::accounts(&entries, 0)).map_err(core_failure)?;
+            let keys = to
+                .iter()
+                .map(|t| recipient(t))
+                .collect::<anyhow::Result<Vec<String>>>()?;
+            let recips: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let text =
+                share::box_encrypt(&recips, &Share::accounts(&entries, 0)).map_err(core_failure)?;
             match out {
                 Some(p) => {
-                    crate::paths::write_export(&p, armored.as_bytes())?;
+                    crate::paths::write_export(&p, text.as_bytes())?;
                     ctx.ui
-                        .emit("share_age", json!({ "path": p, "count": entries.len() }));
+                        .emit("share_box", json!({ "path": p, "count": entries.len() }));
                     ctx.ui.say(&format!(
                         "Wrote {} for {} recipient(s): they open it with `otpx receive {}`.",
                         p.display(),
@@ -117,7 +121,7 @@ pub fn share(a: ShareArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                         p.display()
                     ));
                 }
-                None => print!("{armored}"),
+                None => print!("{text}"),
             }
         }
         ShareCmd::Qr { query } => {
@@ -125,6 +129,15 @@ pub fn share(a: ShareArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// A recipient key given inline, or the path of a file holding it.
+fn recipient(arg: &str) -> anyhow::Result<String> {
+    let p = std::path::Path::new(arg);
+    if arg.len() < 1024 && p.is_file() {
+        return Ok(std::fs::read_to_string(p)?.trim().to_owned());
+    }
+    Ok(arg.trim().to_owned())
 }
 
 fn pick(data: &otpx_core::VaultData, queries: &[String]) -> anyhow::Result<Vec<otpx_core::Entry>> {
@@ -141,7 +154,7 @@ fn pick(data: &otpx_core::VaultData, queries: &[String]) -> anyhow::Result<Vec<o
 /// `otpx receive`.
 #[derive(Debug, clap::Args)]
 pub struct ReceiveArgs {
-    /// A share link, an age file, or `-` for stdin
+    /// A share link, a share box (file), or `-` for stdin
     input: String,
     /// Read the passphrase from stdin
     #[arg(long)]
@@ -163,27 +176,33 @@ pub fn receive(a: ReceiveArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         a.input.clone()
     };
     let trimmed = raw.trim();
-    let shared =
-        if trimmed.starts_with("-----BEGIN AGE") || trimmed.starts_with("age-encryption.org/") {
-            let s = session::open(ctx)?;
-            share::age_decrypt(&s.vault.data.identities, trimmed.as_bytes(), now_ms())
-                .map_err(core_failure)?
+    let shared = if share::is_box(trimmed) {
+        let s = session::open(ctx)?;
+        share::box_decrypt(&s.vault.data.identities, trimmed.as_bytes(), now_ms()).map_err(|e| {
+            match e {
+                otpx_core::Error::Decrypt => fail(
+                    exit::AUTH,
+                    "this share box is not for this vault's key (`otpx id`)",
+                ),
+                e => core_failure(e),
+            }
+        })?
+    } else {
+        let pass = if share::link_needs_passphrase(trimmed) {
+            Some(read_secret("Passphrase: ", a.passphrase_stdin)?)
         } else {
-            let pass = if share::link_needs_passphrase(trimmed) {
-                Some(read_secret("Passphrase: ", a.passphrase_stdin)?)
-            } else {
-                None
-            };
-            share::open_link(trimmed, pass.as_deref().map(|p| p.as_str()), now_ms()).map_err(
-                |e| match e {
-                    otpx_core::Error::Decrypt => fail(
-                        exit::AUTH,
-                        "this link does not open (wrong passphrase, or a truncated link)",
-                    ),
-                    e => core_failure(e),
-                },
-            )?
+            None
         };
+        share::open_link(trimmed, pass.as_deref().map(|p| p.as_str()), now_ms()).map_err(|e| {
+            match e {
+                otpx_core::Error::Decrypt => fail(
+                    exit::AUTH,
+                    "this link does not open (wrong passphrase, or a truncated link)",
+                ),
+                e => core_failure(e),
+            }
+        })?
+    };
     if let Some(device) = &shared.device {
         return receive_device(ctx, device, a.yes);
     }
@@ -338,11 +357,12 @@ fn receive_device(ctx: &Ctx, device: &serde_json::Value, yes: bool) -> anyhow::R
     Ok(ExitCode::SUCCESS)
 }
 
-/// Prints the age public key, creating the identity on first use.
+/// Prints the public key for share boxes, creating the identity on first use.
 pub fn id(ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let mut s = session::open(ctx)?;
     if s.vault.data.identities.is_empty() {
-        s.vault.data.identities.push(share::new_identity(now_ms()));
+        let id = share::new_identity(now_ms()).map_err(core_failure)?;
+        s.vault.data.identities.push(id);
         session::save(ctx, &mut s)?;
     }
     let public = s
@@ -357,7 +377,7 @@ pub fn id(ctx: &Ctx) -> anyhow::Result<ExitCode> {
     }
     println!("{public}");
     ctx.ui.note(
-        "Give this key to people who share accounts with you (`otpx share age … --to <key>`).",
+        "Give this key (a pqbox-max public key) to people who share accounts with you (`otpx share box … --to <key or file>`).",
     );
     Ok(ExitCode::SUCCESS)
 }

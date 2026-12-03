@@ -3,7 +3,6 @@
 //! backups, from SHA-256 of the password (`nonce(12) | ct+tag`).
 
 use serde_json::{Value, json};
-use sha2::Digest;
 use zeroize::Zeroizing;
 
 use super::Imported;
@@ -34,8 +33,8 @@ fn decrypt(bytes: &[u8], password: &str) -> Result<Zeroizing<Vec<u8>>> {
         }
     }
     if bytes.len() > 12 + 16 {
-        let key = sha2::Sha256::digest(password.as_bytes());
-        if let Ok(p) = gcm(&key, &bytes[..12], &bytes[12..]) {
+        let key = Zeroizing::new(crate::crypto::sha256(password.as_bytes()));
+        if let Ok(p) = gcm(key.as_ref(), &bytes[..12], &bytes[12..]) {
             return Ok(p);
         }
     }
