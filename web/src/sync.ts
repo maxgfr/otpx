@@ -228,12 +228,17 @@ function digest(text: string): string {
   return core.contentVersion(text);
 }
 
-/** A file picked with the File System Access API (Chromium). */
-export function fileHandle(handle: FileSystemFileHandle): Backend {
+/** A file picked with the File System Access API (Chromium). `held`: the file held the vault at
+ *  a past sync, so finding it empty is a loss (truncated, emptied by a cloud client, replaced),
+ *  not a new remote: `file-emptied` is thrown and nothing is written. */
+export function fileHandle(handle: FileSystemFileHandle, held = false): Backend {
   return {
     async fetch() {
       const text = await (await handle.getFile()).text();
-      if (!text.trim()) return null;
+      if (!text.trim()) {
+        if (held) throw new SyncError('file-emptied');
+        return null;
+      }
       return { content: text, version: digest(text) };
     },
     async push(content, base) {
@@ -308,7 +313,7 @@ export function backendOf(r: RemoteConfig, files: Map<string, FileSystemFileHand
       return localServer(r.token);
     case 'file': {
       const h = files.get(r.name);
-      return h ? fileHandle(h) : null;
+      return h ? fileHandle(h, r.lastSync > 0) : null;
     }
   }
 }
