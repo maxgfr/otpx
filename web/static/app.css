@@ -1212,6 +1212,17 @@ details > summary::-webkit-details-marker {
   color: var(--ink-2);
 }
 
+.remote-alert {
+  margin-top: 0.375rem;
+  color: var(--danger-ink);
+  font-size: var(--size-small);
+}
+
+.remote-text > .btn {
+  justify-self: start;
+  margin-top: 0.5rem;
+}
+
 .remote-add {
   background: var(--surface);
   color: var(--ink);

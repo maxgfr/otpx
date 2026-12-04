@@ -1,6 +1,7 @@
 // Remotes: list, sync now, add GitHub / gist / file, device link.
 
 import { h, icon, mount, rich, svgUrl } from '../dom';
+import { createNewFile, filePickers, pickExistingFile } from '../filepick';
 import { duration, t } from '../i18n';
 import { app } from '../state';
 import { createGist, describeRemote, type Outcome, type RemoteConfig } from '../sync';
@@ -14,8 +15,7 @@ const results: Record<Outcome, () => string> = {
   merged: () => t('sync.result.merged'),
 };
 
-export async function runSync(): Promise<void> {
-  const out = await app.syncAll();
+function report(out: { name: string; result?: Outcome; error?: string }[]): void {
   for (const r of out) {
     if (r.error)
       toast(
@@ -26,12 +26,18 @@ export async function runSync(): Promise<void> {
               ? t('sync.other')
               : r.error === 'untrusted-key'
                 ? t('sync.untrusted')
-                : r.error,
+                : r.error === 'file-emptied'
+                  ? t('sync.file.emptied')
+                  : r.error,
         }),
         'error',
       );
     else if (r.result) toast(`${r.name}: ${t('sync.done', { result: results[r.result]() })}`);
   }
+}
+
+export async function runSync(): Promise<void> {
+  report(await app.syncAll());
 }
 
 function when(r: RemoteConfig): string {
@@ -50,8 +56,9 @@ export function syncView(main: HTMLElement, base: string): void {
     }
     mount(
       listEl,
-      ...all.map((r) =>
-        h(
+      ...all.map((r) => {
+        const emptied = r.kind === 'file' && app.emptied.has(r.name);
+        return h(
           'li',
           { class: 'remote' },
           icon(r.kind === 'local' ? 'terminal' : r.kind === 'file' ? 'folder' : 'cloud'),
@@ -61,6 +68,12 @@ export function syncView(main: HTMLElement, base: string): void {
             h('strong', {}, r.name),
             h('span', {}, describeRemote(r)),
             h('span', { class: 'hint' }, rich(r.kind === 'local' ? t('sync.local.lead') : when(r))),
+            emptied ? h('span', { class: 'remote-alert', role: 'alert' }, t('sync.file.emptied')) : null,
+            emptied
+              ? button(t('sync.file.overwrite'), async () => report(await app.overwriteEmptied(r.name)), {
+                  kind: 'danger',
+                })
+              : null,
           ),
           r.kind === 'local'
             ? null
@@ -69,14 +82,15 @@ export function syncView(main: HTMLElement, base: string): void {
                 async () => {
                   app.remotes = app.remotes.filter((x) => x.name !== r.name);
                   app.files.delete(r.name);
+                  app.emptied.delete(r.name);
                   await app.saveLocal();
                   await app.saveHandles();
                   renderList();
                 },
                 { kind: 'quiet' },
               ),
-        ),
-      ),
+        );
+      }),
     );
   };
   renderList();
@@ -172,39 +186,42 @@ export function syncView(main: HTMLElement, base: string): void {
     ),
   );
 
-  // A file (File System Access, Chromium only).
-  const picker = (window as unknown as { showSaveFilePicker?: (o: unknown) => Promise<FileSystemFileHandle> })
-    .showSaveFilePicker;
-  const fileBlock = picker
-    ? h(
-        'details',
-        { class: 'remote-add' },
-        h('summary', {}, icon('folder'), h('span', {}, t('sync.file'))),
-        h('p', {}, t('sync.file.lead')),
-        h(
-          'div',
-          { class: 'actions' },
-          button(
-            t('sync.file.pick'),
-            async () => {
-              try {
-                const handle = await picker({
-                  suggestedName: 'vault.otpx',
-                  types: [{ description: 'otpx vault', accept: { 'application/json': ['.otpx'] } }],
-                });
-                const name = handle.name;
-                app.files.set(name, handle);
-                await app.saveHandles();
-                await addRemote({ kind: 'file', name, lastSync: 0 });
-              } catch (err) {
-                if (!/abort/i.test(message(err))) toast(message(err), 'error');
-              }
-            },
-            { icon: 'folder' },
+  // A file (File System Access, Chromium only). An existing file goes through the open picker:
+  // a save picker truncates the file chosen in it (Chromium), losing the copy it held.
+  const can = filePickers();
+  const addFile = async (pick: () => Promise<FileSystemFileHandle>) => {
+    try {
+      const handle = await pick();
+      const name = handle.name;
+      app.files.set(name, handle);
+      app.emptied.delete(name);
+      await app.saveHandles();
+      await addRemote({ kind: 'file', name, lastSync: 0 });
+    } catch (err) {
+      if (!/abort/i.test(message(err))) toast(message(err), 'error');
+    }
+  };
+  const fileBlock =
+    can.open || can.create
+      ? h(
+          'details',
+          { class: 'remote-add' },
+          h('summary', {}, icon('folder'), h('span', {}, t('sync.file'))),
+          h('p', {}, t('sync.file.lead')),
+          h(
+            'div',
+            { class: 'actions' },
+            can.open
+              ? button(t('sync.file.open'), () => void addFile(() => pickExistingFile()), {
+                  kind: 'primary',
+                  icon: 'folder',
+                })
+              : null,
+            can.create ? button(t('sync.file.create'), () => void addFile(() => createNewFile())) : null,
           ),
-        ),
-      )
-    : null;
+          can.create ? h('p', { class: 'hint' }, t('sync.file.create.hint')) : null,
+        )
+      : null;
 
   // Device link.
   const pass = input({ type: 'password', autocomplete: 'new-password', minlength: '6', required: true });

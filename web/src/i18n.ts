@@ -192,7 +192,13 @@ const en = {
   'sync.local.lead': "Opened by `otpx web`: changes go straight to the terminal's vault.",
   'sync.file': 'A file on this computer',
   'sync.file.lead': 'A vault.otpx in iCloud Drive, Dropbox or any synced folder (Chrome and Edge).',
-  'sync.file.pick': 'Choose the file',
+  'sync.file.open': 'Use an existing file',
+  'sync.file.create': 'Create a new file',
+  'sync.file.create.hint':
+    'To sync with a vault.otpx you already have, use the existing file: choosing it under “Create a new file” replaces it.',
+  'sync.file.emptied':
+    "The file is empty, but it held the vault at the last sync: otpx did not write to it. Restore it (from the trash or your cloud folder's history), or write this browser's vault to it.",
+  'sync.file.overwrite': "Write this browser's vault to it",
   'sync.add': 'Add the remote',
   'sync.done': 'Synced: {result}.',
   'sync.result.up': 'up to date',
@@ -499,7 +505,13 @@ const de: Record<Key, string> = {
   'sync.file': 'Eine Datei auf diesem Computer',
   'sync.file.lead':
     'Eine vault.otpx in iCloud Drive, Dropbox oder einem synchronisierten Ordner (Chrome und Edge).',
-  'sync.file.pick': 'Datei auswählen',
+  'sync.file.open': 'Vorhandene Datei verwenden',
+  'sync.file.create': 'Neue Datei erstellen',
+  'sync.file.create.hint':
+    'Um mit einer vorhandenen vault.otpx zu synchronisieren, verwenden Sie die vorhandene Datei: Unter „Neue Datei erstellen“ gewählt, wird sie ersetzt.',
+  'sync.file.emptied':
+    'Die Datei ist leer, enthielt bei der letzten Synchronisierung aber den Tresor: otpx hat nicht hineingeschrieben. Stellen Sie sie wieder her (aus dem Papierkorb oder dem Verlauf Ihres Cloud-Ordners) oder schreiben Sie den Tresor dieses Browsers hinein.',
+  'sync.file.overwrite': 'Den Tresor dieses Browsers hineinschreiben',
   'sync.add': 'Remote hinzufügen',
   'sync.done': 'Synchronisiert: {result}.',
   'sync.result.up': 'aktuell',
