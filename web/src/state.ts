@@ -1,5 +1,6 @@
 // Application state: the vault file, the open vault, remotes, preferences, auto-lock.
 
+import { ensureWriteAccess } from './filepick';
 import { type Backing, idb } from './store';
 import {
   type Backend,
@@ -79,6 +80,9 @@ export class App {
   private syncAgain = false;
   private lastActivity = Date.now();
   lastError: string | null = null;
+  /** File remotes found empty after holding the vault: left untouched until the user says to
+   *  write this browser's vault to them (`overwriteEmptied`). */
+  emptied = new Set<string>();
   private listeners = new Set<Listener>();
   private lockTimer: ReturnType<typeof setTimeout> | null = null;
   private syncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -214,9 +218,10 @@ export class App {
           continue;
         }
         try {
-          if (r.kind === 'file') await requestFileAccess(this.files.get(r.name));
+          if (r.kind === 'file') await ensureWriteAccess(this.files.get(r.name));
           const result = await syncOne(vault, b, this.device.name);
           out.push({ name: r.name, result });
+          this.emptied.delete(r.name);
           const kept = this.remotes.find((x) => x.name === r.name);
           if (kept) {
             kept.lastSync = Date.now();
@@ -236,8 +241,10 @@ export class App {
             out.push({ name: r.name, error: 'key-changed' });
             break;
           }
+          if (e instanceof SyncError && e.message === 'file-emptied') this.emptied.add(r.name);
           const m =
-            e instanceof SyncError && (e.message === 'other-vault' || e.message === 'untrusted-key')
+            e instanceof SyncError &&
+            (e.message === 'other-vault' || e.message === 'untrusted-key' || e.message === 'file-emptied')
               ? e.message
               : message(e);
           out.push({ name: r.name, error: m });
@@ -259,6 +266,18 @@ export class App {
       void this.syncAll();
     }
     return out;
+  }
+
+  /** The user chose to write this browser's vault to a file remote found empty: it is synced
+   *  as a new remote (whatever the file holds by then is still merged first). */
+  async overwriteEmptied(name: string): Promise<{ name: string; result?: Outcome; error?: string }[]> {
+    const r = this.remotes.find((x) => x.name === name);
+    if (r?.kind !== 'file' || !this.emptied.has(name)) return [];
+    r.lastSync = 0;
+    this.emptied.delete(name);
+    await this.saveLocal();
+    this.emit();
+    return this.syncAll();
   }
 
   /** Before changing the key here: take what other devices pushed (their copies under the old
@@ -317,6 +336,7 @@ export class App {
     this.vault?.free();
     this.vault = null;
     this.remotes = [];
+    this.emptied.clear();
     this.lockReason = reason;
     this.emit();
   }
@@ -328,16 +348,6 @@ export class App {
     this.file = null;
     this.files = new Map();
     this.emit();
-  }
-}
-
-async function requestFileAccess(h: FileSystemFileHandle | undefined): Promise<void> {
-  const handle = h as
-    | (FileSystemFileHandle & { requestPermission?: (o: { mode: string }) => Promise<string> })
-    | undefined;
-  if (handle?.requestPermission) {
-    const state = await handle.requestPermission({ mode: 'readwrite' });
-    if (state !== 'granted') throw new Error('file access not granted');
   }
 }
 

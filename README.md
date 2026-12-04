@@ -1,6 +1,8 @@
 # otpx
 
 Your 2FA codes in the terminal and the browser, from one encrypted vault you keep where you choose.
+Its cryptography is [pqbox](https://github.com/maxgfr/pqbox)'s post-quantum hybrid suite
+`pqbox-max` (ML-KEM-1024 + ECDH P-384 key slots, XChaCha20-Poly1305, Argon2id).
 
 ```bash
 brew install maxgfr/tap/otpx
@@ -34,7 +36,8 @@ Agent skill: `npx skills add maxgfr/otpx   # add -a <agent> to target one agent 
   passkeys (Touch ID / Face ID) in the web app, and a session kept in the OS keychain for 15
   minutes, until `otpx lock`, or never (`otpx config unlock-mode`).
 - **Share**: an encrypted link whose key stays in the URL fragment (optional passphrase,
-  expiry), an [age](https://age-encryption.org) file for someone's public key, or a QR code.
+  expiry), a share box sealed to someone's public key (`otpx id`; a pqbox-max sealed box,
+  ML-KEM-1024 + ECDH P-384), or a QR code.
   `otpx link` hands your sync setup to a new device.
 
 ## Quick start
@@ -69,12 +72,20 @@ In the web app: *Get my vault from GitHub*, or open the device link.
 
 ## Security model
 
-- The vault is one JSON file: a random 256-bit key encrypts the accounts with
-  XChaCha20-Poly1305 and is sealed to each way to unlock (master password through Argon2id
-  64 MiB × 3, recovery code, passkey PRF, device keys for Touch ID and PINs) in an authenticated
-  keyring that a remote cannot alter. Changing the password, the recovery code or the devices
-  rotates the key, so an old password or an old copy of the file reads nothing new.
-  Remotes, backups and exports of the vault only ever hold ciphertext.
+- All of otpx's own cryptography goes through [pqbox](https://github.com/maxgfr/pqbox) 1.x and
+  its default suite `pqbox-max`. The vault is one JSON file: a random 256-bit key encrypts the
+  accounts with XChaCha20-Poly1305 and is sealed (pqbox sealed boxes: hybrid ML-KEM-1024 +
+  ECDH P-384 key encapsulation, HKDF-SHA-256, XChaCha20-Poly1305) to each way to unlock
+  (master password through Argon2id 64 MiB × 3, recovery code, passkey PRF, device keys for
+  Touch ID and PINs) in a keyring authenticated with HMAC-SHA-256, which a remote cannot alter.
+  The hybrid key slots stay secure as long as either ML-KEM-1024 or P-384 holds, so a copy of
+  the file recorded today does not open later to a quantum computer without the password.
+  Changing the password, the recovery code or the devices rotates the key, so an old password
+  or an old copy of the file reads nothing new. Remotes, backups and exports of the vault only
+  ever hold ciphertext.
+- What is not otpx's choice stays as the other side defines it: the codes themselves are
+  RFC 4226/6238 HMAC-SHA-1/256/512 over the secret each service issued, and Aegis, 2FAS,
+  andOTP and totp-cli backups use their own formats (scrypt or PBKDF2, AES-256-GCM, age).
 - GitHub tokens stay in the OS keychain (CLI) or encrypted with the vault key (web app).
 - Copied codes are cleared from the clipboard after 20 s.
 - The web app has a strict Content Security Policy, Trusted Types, no third-party code and no

@@ -52,7 +52,7 @@ impl Secrets {
     /// directories never share a key).
     pub fn new(dir: &Path) -> Secrets {
         let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
-        let digest = <sha2::Sha256 as sha2::Digest>::digest(canon.to_string_lossy().as_bytes());
+        let digest = otpx_core::crypto::sha256(canon.to_string_lossy().as_bytes());
         let scope = data_encoding::HEXLOWER.encode(&digest[..6]);
         let file = if keychain_wanted() && init_store() {
             None

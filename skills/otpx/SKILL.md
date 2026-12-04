@@ -3,13 +3,14 @@ name: otpx
 description: Use when the user wants a 2FA / OTP / TOTP code for an account, or wants to add, list, edit, delete, import (Google Authenticator, Microsoft Authenticator, Aegis, 2FAS, andOTP, Bitwarden, totp-cli, QR screenshots), export, back up, sync (GitHub repo, gist, folder) or share authenticator accounts with the otpx CLI.
 license: MIT
 metadata:
-  version: "0.2.0"
+  version: "0.4.2"
 ---
 
 # otpx
 
 otpx keeps OTP accounts (TOTP, HOTP, Steam) in one encrypted vault file
-(`~/.local/share/otpx/vault.otpx`, Argon2id + XChaCha20-Poly1305) and syncs it
+(`~/.local/share/otpx/vault.otpx`, pqbox: ML-KEM-1024 + P-384 key slots, Argon2id,
+XChaCha20-Poly1305) and syncs it
 to the user's private GitHub repo, a gist or a folder. The same vault opens in
 the terminal (`otpx`), at https://maxgfr.github.io/otpx/ and with `otpx web`.
 If `otpx` is missing: `brew install maxgfr/tap/otpx`.

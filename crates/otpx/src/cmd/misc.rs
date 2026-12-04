@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use otpx_core::crypto::Argon2Params;
 use otpx_core::formats::{self, ExportFormat, Format};
 use otpx_core::model::Entry;
 use serde_json::json;
@@ -165,8 +164,7 @@ pub fn selftest(ctx: &Ctx) -> anyhow::Result<ExitCode> {
         ) == "94287082",
     );
     let vault_ok = (|| -> otpx_core::Result<bool> {
-        let mut c =
-            otpx_core::vault::Unlocked::create("selftest", Argon2Params::KEY, 1, "selftest")?;
+        let mut c = otpx_core::vault::Unlocked::create("selftest", 1, "selftest")?;
         c.vault.data.add(
             Entry::new("Self", "test", b"12345678901234567890".to_vec()),
             1,

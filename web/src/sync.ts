@@ -1,7 +1,7 @@
 // Sync backends and the sync loop. The merge itself is the core's (`Vault.absorb`), the
 // same code the CLI runs, so a browser and a terminal never disagree.
 
-import type { Vault } from './wasm';
+import { core, type Vault } from './wasm';
 
 export type Fetched = { content: string; version: string } | null;
 /** `lost`: the write landed but replaced a version written meanwhile (gists): merge it, push again. */
@@ -223,27 +223,32 @@ export function localServer(token: string, base = ''): Backend {
   };
 }
 
-async function digest(text: string): Promise<string> {
-  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+/** The version of a file's content: its SHA-256, through pqbox in the core. */
+function digest(text: string): string {
+  return core.contentVersion(text);
 }
 
-/** A file picked with the File System Access API (Chromium). */
-export function fileHandle(handle: FileSystemFileHandle): Backend {
+/** A file picked with the File System Access API (Chromium). `held`: the file held the vault at
+ *  a past sync, so finding it empty is a loss (truncated, emptied by a cloud client, replaced),
+ *  not a new remote: `file-emptied` is thrown and nothing is written. */
+export function fileHandle(handle: FileSystemFileHandle, held = false): Backend {
   return {
     async fetch() {
       const text = await (await handle.getFile()).text();
-      if (!text.trim()) return null;
-      return { content: text, version: await digest(text) };
+      if (!text.trim()) {
+        if (held) throw new SyncError('file-emptied');
+        return null;
+      }
+      return { content: text, version: digest(text) };
     },
     async push(content, base) {
       const text = await (await handle.getFile()).text();
-      const current = text.trim() ? await digest(text) : null;
+      const current = text.trim() ? digest(text) : null;
       if (current !== base) return 'conflict';
       const w = await handle.createWritable();
       await w.write(content);
       await w.close();
-      return { version: await digest(content) };
+      return { version: digest(content) };
     },
   };
 }
@@ -308,7 +313,7 @@ export function backendOf(r: RemoteConfig, files: Map<string, FileSystemFileHand
       return localServer(r.token);
     case 'file': {
       const h = files.get(r.name);
-      return h ? fileHandle(h) : null;
+      return h ? fileHandle(h, r.lastSync > 0) : null;
     }
   }
 }

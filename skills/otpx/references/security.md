@@ -1,8 +1,10 @@
 # Security model (short)
 
-- Vault: random 256-bit key encrypts the content (XChaCha20-Poly1305), sealed to each
-  way to unlock (master password via Argon2id 64 MiB × 3, recovery code, passkeys, device
-  keys for Touch ID / PIN) in an authenticated keyring. Remotes only ever see ciphertext.
+- Cryptography: pqbox, suite pqbox-max. Vault: random 256-bit key encrypts the content
+  (XChaCha20-Poly1305), sealed with hybrid post-quantum key slots (ML-KEM-1024 + ECDH
+  P-384) to each way to unlock (master password via Argon2id 64 MiB × 3, recovery code,
+  passkeys, device keys for Touch ID / PIN) in an HMAC-authenticated keyring. Remotes only
+  ever see ciphertext. The OTP codes themselves are RFC 4226/6238 HMACs, as services define.
 - Changing the password / recovery code / devices rotates the key. Other devices then
   exit 3 on `otpx sync` with "the vault key changed": ask the user to run `! otpx sync`
   and type the current master password once.

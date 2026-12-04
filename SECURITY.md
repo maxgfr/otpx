@@ -9,23 +9,58 @@ https://github.com/maxgfr/otpx/security, not in a public issue.
 
 **What is protected.** The OTP secrets (and their labels, notes and tags) in the vault.
 
-**Vault file.** `{"format":"otpx-vault","v":1,"id","key_id","keyring","mac","nonce","ct"}`.
+**Cryptography.** Everything otpx chooses goes through [pqbox](https://github.com/maxgfr/pqbox)
+1.x (crate `pqbox`, compiled into the CLI and into the web app's WebAssembly core) and its default
+suite **`pqbox-max`**:
 
-- A random 256-bit data key encrypts the content with XChaCha20-Poly1305 (random 192-bit nonce
-  per save; the vault id and key id are associated data).
-- The **keyring** lists the ways to unlock. Each slot holds an X25519 public key and the data key
-  sealed to it (ephemeral X25519, HKDF-SHA256, XChaCha20-Poly1305). The slot's secret key comes
-  from what unlocks it:
+| use | primitive (pqbox) |
+|---|---|
+| key slots, share boxes | hybrid KEM ML-KEM-1024 (FIPS 203) + ECDH P-384, in pqbox sealed boxes (KEM, HKDF-SHA-256, XChaCha20-Poly1305) |
+| vault content, share links, synced web settings | XChaCha20-Poly1305 with 256-bit keys and random 192-bit nonces |
+| master password, PINs, link passphrases | Argon2id (v1.3), 64 MiB, 3 passes, 1 lane, through `pqbox::password::derive_key` |
+| key derivation, keyring and rotation MACs | HKDF-SHA-256, HMAC-SHA-256 |
+| content versions, keychain scopes | SHA-256 |
 
-  | slot | secret key derived from |
+The hybrid KEM stays secure as long as either ML-KEM-1024 or P-384 does. otpx makes no
+signatures: the keyring and re-keys are authenticated with MACs under the data key (below).
+pqbox's post-quantum dependencies (RustCrypto `ml-kem`) have not been independently audited;
+see pqbox's own threat model.
+
+Not otpx's choice, and so not post-quantum or pqbox: the codes (RFC 4226/6238 HMAC-SHA-1, -256
+or -512 over the secret each service issued, Steam's variant), the formats of other apps'
+backups (Aegis: scrypt + AES-256-GCM; 2FAS: PBKDF2-HMAC-SHA-256 + AES-256-GCM; andOTP:
+PBKDF2-HMAC-SHA-1 or SHA-256 + AES-256-GCM; totp-cli: age with an scrypt passphrase), WebAuthn
+passkeys, the OS keychain, TLS to GitHub, and the browser's non-extractable WebCrypto key that
+wraps the web PIN's device key (see Quick unlock). AES-256-GCM goes through pqbox too, as the
+formats require it.
+
+**Vault file.** `{"format":"otpx-vault","v":3,"id","key_id","keyring","mac","ct"}`. Older
+versions (1: before pqbox; 2: Argon2id costs stored in the file) and unknown newer ones are
+refused. Every key derivation, MAC and associated data in the format is domain-separated by a
+label of the form `otpx/v3/<purpose>`. The Argon2id costs are constants of the format version
+(64 MiB, 3 passes, 1 lane): they are never read from a file, so a copy cannot lower them.
+
+- A random 256-bit data key encrypts the content with XChaCha20-Poly1305 (a pqbox AEAD
+  ciphertext, random 192-bit nonce per save; the vault id and key id are associated data).
+- The **keyring** lists the ways to unlock. Each slot holds a `pqbox-max` KEM public key and the
+  data key in a pqbox sealed box to it; inside the box, the data key is prefixed with a hash of
+  the vault id, slot id, kind and public key, so a box moved to another slot or vault is refused.
+  The slot's KEM key pair (ML-KEM-1024 seed and P-384 scalar) is derived with HKDF-SHA-256 from
+  what unlocks it:
+
+  | slot | key pair derived from |
   |---|---|
-  | password | Argon2id of the master password (64 MiB, 3 passes, 1 lane; cost and salt bound to the slot) |
+  | password | Argon2id of the master password (64 MiB, 3 passes, 1 lane; the salt is bound to the slot) |
   | recovery | a 256-bit random recovery code |
   | passkey | the WebAuthn PRF output of the passkey |
   | device | a 256-bit key kept on one device (OS keychain, or the browser), plus Argon2id of a PIN when it has one |
 
-- The keyring carries a revision and the key ids it retired, and is authenticated by an HMAC
-  under a key derived from the data key. A remote, a backup or anyone without the data key cannot
+  The public keys are in every copy of the file. With the earlier X25519 slots, a large quantum
+  computer could have turned a recorded copy's public key back into the slot's secret and read
+  the vault without the password; with ML-KEM-1024 in the slot that path is closed, and opening a
+  slot still takes its password, code, passkey or device key.
+- The keyring carries a revision and the key ids it retired, and is authenticated by an
+  HMAC-SHA-256 under a key derived from the data key. A remote, a backup or anyone without the data key cannot
   add, drop, replace, relabel or weaken a slot; a keyring whose key was retired is never accepted
   again, and the content of a copy under a retired key is ignored (an old key could forge it).
 - **Rotation.** Changing the master password, making a new recovery code or removing a passkey or
@@ -71,8 +106,8 @@ https://github.com/maxgfr/otpx/security, not in a public issue.
   LocalAuthentication confirms a fingerprint. A command-line tool cannot carry the entitlement that
   makes the keychain itself enforce biometrics, so another process running as you could read that
   item after a system prompt. Use `always-ask` and no quick unlock if that matters to you.
-- **PIN (CLI)**: the device key is in the OS keychain; the PIN is stretched with Argon2id (19 MiB,
-  2 passes). Each try is counted in the keychain before it is made, under the vault lock; five wrong
+- **PIN (CLI)**: the device key is in the OS keychain; the PIN is stretched with Argon2id (64 MiB,
+  3 passes, 1 lane). Each try is counted in the keychain before it is made, under the vault lock; five wrong
   PINs erase the device key. otpx refuses quick unlock when the keychain is off (`OTPX_KEYCHAIN=0`),
   since a key in a file next to the vault would let a disk copy try every PIN.
 - **PIN (web app)**: the device key is encrypted by a non-extractable WebCrypto key in IndexedDB;
@@ -97,15 +132,21 @@ key derived from the data key (web app).
 targets before anything is applied, never replace an existing remote of the same name, and are
 refused when the remote holds another vault than the device's.
 
-**Untrusted input.** Imported backups and vault files are attacker-controlled: Argon2 (≤ 1 GiB,
-≤ 10 passes; 256 MiB in browsers), scrypt (Aegis ≤ 2^18, age ≤ 2^18), PBKDF2 (≤ 1 M iterations),
-image size (≤ 8192 px, 256 MiB) and Google transfer batches (≤ 100 codes) are bounded, and a vault
-file with weaker-than-minimum Argon2 costs is refused by release builds.
+**Untrusted input.** Imported backups and vault files are attacker-controlled: scrypt (Aegis
+≤ 2^18, totp-cli's age ≤ 2^18), PBKDF2 (≤ 1 M iterations), image size (≤ 8192 px, 256 MiB),
+Google transfer batches (≤ 100 codes) and the password slots tried per unlock are bounded. Vault
+files carry no Argon2id costs (see above).
 
-**Shares.** Link: XChaCha20-Poly1305 with a random 256-bit key carried in the URL fragment
-(never sent by browsers); an optional passphrase is mixed in through Argon2id. Expiry is
-checked when the link is opened; without a server, a link cannot be destroyed after use.
-age: X25519 recipients (the vault's identity is synced so every device can open shares).
+**Shares.** Link (`#s=3.`): XChaCha20-Poly1305 (pqbox) with a random 256-bit key carried in the
+URL fragment (never sent by browsers); an optional passphrase is mixed in through Argon2id
+(64 MiB, 3 passes) and HKDF-SHA-256. Expiry is checked when the link is opened; without a
+server, a link cannot be destroyed after use. Links made by older versions (`#s=1.`, `#s=2.`)
+are refused. Share boxes: one pqbox-max sealed box per recipient (ML-KEM-1024 + ECDH P-384),
+whose content starts with a format version byte (3; other versions are refused), sealed to the
+vault's identity, a
+`pqbox-max` KEM key pair kept inside the encrypted vault and synced, so every device can open
+shares. Sealed boxes are anonymous: they do not prove who sent them, so `otpx receive` lists what
+it adds and asks first.
 
 **Web app.** Strict CSP in a `<meta>` tag (`default-src 'none'`, scripts from the page's own
 origin with Subresource Integrity, `connect-src` limited to `api.github.com` and
@@ -131,4 +172,6 @@ knows your master password or holds your recovery code; a phishing site you type
 
 Releases are built by GitHub Actions from a tagged commit, with SHA256SUMS and build
 provenance attestations (`gh attestation verify otpx-<target> --repo maxgfr/otpx`). CI runs
-`cargo deny` and `cargo audit`. The web app has no runtime npm dependency.
+`cargo deny` and `cargo audit`; Dependabot proposes dependency updates (pqbox included) daily,
+once a release is 3 days old. The web app has no runtime npm dependency: pqbox reaches it
+compiled into the WebAssembly core.

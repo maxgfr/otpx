@@ -1,34 +1,38 @@
 //! The encrypted vault file (`vault.otpx`).
 //!
 //! ```json
-//! {"format":"otpx-vault","v":1,"id":"…","key_id":"…","keyring":{…},"mac":"…","nonce":"…","ct":"…"}
+//! {"format":"otpx-vault","v":3,"id":"…","key_id":"…","keyring":{…},"mac":"…","ct":"…"}
 //! ```
 //!
-//! * A random 256-bit data key (DEK) encrypts the content with XChaCha20-Poly1305; the vault
-//!   id and the key id are its associated data.
+//! All the cryptography is [pqbox](https://github.com/maxgfr/pqbox)'s, suite `pqbox-max`.
+//!
+//! * A random 256-bit data key (DEK) encrypts the content with XChaCha20-Poly1305 (a pqbox AEAD
+//!   ciphertext); the vault id and the key id are its associated data.
 //! * The **keyring** lists the ways to unlock: master password, recovery code, passkeys (PRF)
-//!   and device keys (PIN, Touch ID). Every slot holds an X25519 public key and the DEK sealed
-//!   to it (ephemeral X25519, HKDF-SHA256, XChaCha20-Poly1305). The slot's secret key is derived
-//!   from what unlocks it (Argon2id of the password, the recovery code, the PRF output, a device
-//!   key), so the DEK can be re-sealed to every slot **without** knowing their secrets.
+//!   and device keys (PIN, Touch ID). Every slot holds a `pqbox-max` KEM public key (ML-KEM-1024
+//!   with ECDH P-384) and the DEK in a pqbox sealed box to it (KEM, HKDF-SHA-256,
+//!   XChaCha20-Poly1305). The slot's KEM key pair is derived (HKDF-SHA-256) from what unlocks it
+//!   (Argon2id of the password, the recovery code, the PRF output, a device key), so the DEK can
+//!   be re-sealed to every slot **without** knowing their secrets.
 //! * The keyring carries a revision stamp and the key ids it retired, and is authenticated by an
-//!   HMAC under a key derived from the DEK: a remote without the DEK cannot add, drop, replace or
-//!   relabel a slot, and an old keyring cannot be replayed once its key was retired.
+//!   HMAC-SHA-256 under a key derived from the DEK: a remote without the DEK cannot add, drop,
+//!   replace or relabel a slot, and an old keyring cannot be replayed once its key was retired.
 //! * Changing the password, making a new recovery code or removing a slot **rotates** the DEK:
 //!   whoever held the old secret (or an old copy of the file) cannot read what follows.
 
+use pqbox::kem::SecretKey;
 use serde::{Deserialize, Serialize};
-use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
-use crate::crypto::{self, Argon2Params, Key, b64, unb64};
+use crate::crypto::{self, Key, b64, unb64};
 use crate::model::{OldKey, Stamp, VaultData, random_id};
 use crate::{Error, Result};
 
 /// `format` field of a vault file.
 pub const FORMAT: &str = "otpx-vault";
-/// Version of the envelope.
-pub const VERSION: u32 = 1;
+/// Version of the envelope (3: pqbox-max, labels `otpx/v3/…`, Argon2id costs fixed by the
+/// version). Earlier versions are not read.
+pub const VERSION: u32 = 3;
 /// Retired key ids kept (more than any realistic number of rotations between two syncs).
 const RETIRED_KEEP: usize = 64;
 /// Password slots tried per unlock: a hostile file cannot make us run Argon2 forever.
@@ -67,18 +71,12 @@ pub struct Slot {
     /// Kind of secret.
     #[serde(rename = "type")]
     pub kind: SlotKind,
-    /// The slot's X25519 public key.
+    /// The slot's `pqbox-max` KEM public key (pqbox encoding, base64).
     pub public: String,
-    /// Ephemeral public key the DEK was sealed with.
-    pub epk: String,
-    /// Nonce of the sealed DEK.
-    pub nonce: String,
-    /// The sealed DEK.
+    /// The DEK in a pqbox sealed box to that key (base64).
     pub wrapped: String,
-    /// Argon2id cost (password slots; device slots with a PIN).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub argon2: Option<Argon2Params>,
-    /// Argon2id salt.
+    /// Argon2id salt (password slots; device slots with a PIN). The costs are not stored: they
+    /// are [`crypto::ARGON2`], fixed by the format version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub salt: Option<String>,
     /// Passkey credential id (base64url), for `allowCredentials`.
@@ -152,9 +150,7 @@ pub struct VaultFile {
     pub keyring: Keyring,
     /// HMAC of the keyring under the DEK.
     pub mac: String,
-    /// Content nonce.
-    pub nonce: String,
-    /// Encrypted [`VaultData`] (JSON).
+    /// Encrypted [`VaultData`] (JSON) as a pqbox XChaCha20-Poly1305 ciphertext (base64).
     pub ct: String,
 }
 
@@ -176,27 +172,29 @@ pub enum Trust {
 }
 
 fn key_id_of(dek: &[u8; 32], vault_id: &str) -> String {
-    let k = crypto::hkdf(dek, vault_id.as_bytes(), b"otpx key id v1");
+    let k = crypto::hkdf(dek, vault_id.as_bytes(), b"otpx/v3/key-id");
     data_encoding::HEXLOWER.encode(&k[..12])
 }
 
-fn keyring_mac(dek: &[u8; 32], vault_id: &str, key_id: &str, keyring: &Keyring) -> String {
-    let mk = crypto::hkdf(dek, vault_id.as_bytes(), b"otpx keyring mac v1");
-    let mut msg = format!("otpx-keyring:v1:{vault_id}:{key_id}:").into_bytes();
+fn keyring_mac(dek: &[u8; 32], vault_id: &str, key_id: &str, keyring: &Keyring) -> Result<String> {
+    let mk = crypto::hkdf(dek, vault_id.as_bytes(), b"otpx/v3/keyring-mac-key");
+    let mut msg = format!("otpx/v3/keyring:{vault_id}:{key_id}:").into_bytes();
     msg.extend(serde_json::to_vec(keyring).expect("keyring serializes"));
-    b64(&crypto::hmac(mk.as_ref(), &msg))
+    Ok(b64(&crypto::hmac(mk.as_ref(), &msg)?))
 }
 
-fn endorsement_mac(old_dek: &[u8], vault_id: &str, from: &str, to: &str) -> String {
-    let mk = crypto::hkdf(old_dek, vault_id.as_bytes(), b"otpx rotate v1");
-    b64(&crypto::hmac(
+fn endorsement_mac(old_dek: &[u8], vault_id: &str, from: &str, to: &str) -> Result<String> {
+    let mk = crypto::hkdf(old_dek, vault_id.as_bytes(), b"otpx/v3/rotate-key");
+    Ok(b64(&crypto::hmac(
         mk.as_ref(),
-        format!("otpx-rotate:v1:{vault_id}:{from}:{to}").as_bytes(),
-    ))
+        format!("otpx/v3/rotate:{vault_id}:{from}:{to}").as_bytes(),
+    )?))
 }
 
 fn endorsed_by(keyring: &Keyring, vault_id: &str, key_id: &str, from: &str, dek: &[u8]) -> bool {
-    let want = endorsement_mac(dek, vault_id, from, key_id);
+    let Ok(want) = endorsement_mac(dek, vault_id, from, key_id) else {
+        return false;
+    };
     keyring
         .endorsements
         .iter()
@@ -254,79 +252,49 @@ fn union(a: &[String], b: &[String]) -> Vec<String> {
 }
 
 fn content_aad(vault_id: &str, key_id: &str) -> Vec<u8> {
-    format!("otpx-vault:v1:{vault_id}:{key_id}").into_bytes()
+    format!("otpx/v3/vault:{vault_id}:{key_id}").into_bytes()
 }
 
-fn slot_aad(vault_id: &str, slot: &Slot) -> Vec<u8> {
-    format!(
-        "otpx-slot:v1:{vault_id}:{}:{}:{}",
-        slot.id,
-        slot.kind.as_str(),
-        slot.public
-    )
-    .into_bytes()
-}
-
-/// The X25519 secret of a slot from its unlocking material.
-fn slot_secret(material: &[u8], kind: SlotKind) -> StaticSecret {
-    let info = format!("otpx {} slot x25519 v1", kind.as_str());
-    let k = crypto::hkdf(material, b"", info.as_bytes());
-    StaticSecret::from(*k)
-}
-
-fn kek(shared: &[u8; 32], epk: &[u8; 32], pk: &[u8; 32]) -> Key {
-    crypto::hkdf(
-        shared,
-        &[epk.as_slice(), pk.as_slice()].concat(),
-        b"otpx sealed slot v1",
+/// What a sealed DEK is bound to: the vault, the slot, its kind and its public key. Sealed boxes
+/// take no associated data, so its SHA-256 goes in front of the DEK inside the box, and a box
+/// moved to another slot or vault is refused.
+fn slot_binding(vault_id: &str, slot: &Slot) -> [u8; 32] {
+    crypto::sha256(
+        format!(
+            "otpx/v3/slot:{vault_id}:{}:{}:{}",
+            slot.id,
+            slot.kind.as_str(),
+            slot.public
+        )
+        .as_bytes(),
     )
 }
 
-fn pk_bytes(text: &str) -> Result<[u8; 32]> {
-    unb64(text)?
-        .as_slice()
-        .try_into()
-        .map_err(|_| Error::format("vault", "bad public key"))
+/// The `pqbox-max` KEM key of a slot from its unlocking material.
+fn slot_secret(material: &[u8], kind: SlotKind) -> Result<SecretKey> {
+    let info = format!("otpx/v3/slot-kem-key:{}", kind.as_str());
+    crypto::kem_key_from(material, info.as_bytes())
 }
 
-/// Seals `dek` to a slot's public key, filling `epk`, `nonce` and `wrapped`.
+/// Seals `dek` to a slot's public key, filling `wrapped`.
 fn seal_slot(vault_id: &str, slot: &mut Slot, dek: &[u8; 32]) -> Result<()> {
-    let pk = pk_bytes(&slot.public)?;
-    let mut eph_bytes = Zeroizing::new([0u8; 32]);
-    crypto::fill_random(eph_bytes.as_mut())?;
-    let eph = StaticSecret::from(*eph_bytes);
-    let epk = PublicKey::from(&eph);
-    let shared = eph.diffie_hellman(&PublicKey::from(pk));
-    if !shared.was_contributory() {
-        return Err(Error::format("vault", "weak slot key"));
-    }
-    let k = kek(shared.as_bytes(), epk.as_bytes(), &pk);
-    slot.epk = b64(epk.as_bytes());
-    let (nonce, wrapped) = crypto::seal(&k, &slot_aad(vault_id, slot), dek)?;
-    slot.nonce = b64(&nonce);
-    slot.wrapped = b64(&wrapped);
+    let pk = crypto::kem_public(&unb64(&slot.public)?)?;
+    let plain = Zeroizing::new([slot_binding(vault_id, slot).as_slice(), dek].concat());
+    slot.wrapped = b64(&crypto::seal_to(&pk, &plain)?);
     Ok(())
 }
 
 /// Opens a slot with its secret key.
-fn open_slot(vault_id: &str, slot: &Slot, sk: &StaticSecret) -> Result<Key> {
-    let pk = pk_bytes(&slot.public)?;
-    if PublicKey::from(sk).as_bytes() != &pk {
+fn open_slot(vault_id: &str, slot: &Slot, sk: &SecretKey) -> Result<Key> {
+    if !crypto::ct_eq(&sk.public_key().to_bytes(), &unb64(&slot.public)?) {
         return Err(Error::Decrypt);
     }
-    let epk = pk_bytes(&slot.epk)?;
-    let shared = sk.diffie_hellman(&PublicKey::from(epk));
-    if !shared.was_contributory() {
+    let plain = crypto::open_box(sk, &unb64(&slot.wrapped)?)?;
+    let (binding, dek) = plain.split_at_checked(32).ok_or(Error::Decrypt)?;
+    if !crypto::ct_eq(binding, &slot_binding(vault_id, slot)) {
         return Err(Error::Decrypt);
     }
-    let k = kek(shared.as_bytes(), &epk, &pk);
-    let dek = crypto::open(
-        &k,
-        &unb64(&slot.nonce)?,
-        &slot_aad(vault_id, slot),
-        &unb64(&slot.wrapped)?,
-    )?;
-    let arr: [u8; 32] = dek.as_slice().try_into().map_err(|_| Error::Decrypt)?;
+    let arr: [u8; 32] = dek.try_into().map_err(|_| Error::Decrypt)?;
     Ok(Zeroizing::new(arr))
 }
 
@@ -375,12 +343,11 @@ fn device_material(
     device_key: &[u8],
     pin: Option<&str>,
     slot_salt: Option<&str>,
-    argon: Option<Argon2Params>,
 ) -> Result<Zeroizing<Vec<u8>>> {
-    match (pin, slot_salt, argon) {
-        (None, None, None) => Ok(Zeroizing::new(device_key.to_vec())),
-        (Some(pin), Some(salt), Some(p)) => {
-            let stretched = crypto::argon2id(pin.as_bytes(), &unb64(salt)?, p)?;
+    match (pin, slot_salt) {
+        (None, None) => Ok(Zeroizing::new(device_key.to_vec())),
+        (Some(pin), Some(salt)) => {
+            let stretched = crypto::argon2id(pin.as_bytes(), &unb64(salt)?)?;
             Ok(Zeroizing::new([device_key, stretched.as_slice()].concat()))
         }
         _ => Err(Error::Decrypt),
@@ -394,11 +361,20 @@ impl VaultFile {
         if f.format != FORMAT {
             return Err(Error::format("vault", "not an otpx vault"));
         }
-        if f.v != VERSION {
+        if f.v > VERSION {
             return Err(Error::format(
                 "vault",
                 format!(
                     "version {} (this otpx reads version {VERSION}: update it)",
+                    f.v
+                ),
+            ));
+        }
+        if f.v < VERSION {
+            return Err(Error::format(
+                "vault",
+                format!(
+                    "version {} is an older format this otpx no longer reads",
                     f.v
                 ),
             ));
@@ -425,7 +401,7 @@ impl VaultFile {
         &'a self,
         kind: SlotKind,
         limit: usize,
-        mut sk: impl FnMut(&'a Slot) -> Result<StaticSecret>,
+        mut sk: impl FnMut(&'a Slot) -> Result<SecretKey>,
     ) -> Result<Unlocked> {
         for slot in self
             .keyring
@@ -448,23 +424,23 @@ impl VaultFile {
     /// Unlocks with the master password.
     pub fn unlock_password(&self, password: &str) -> Result<Unlocked> {
         self.try_slots(SlotKind::Password, MAX_PASSWORD_SLOTS, |slot| {
-            let p = slot.argon2.ok_or(Error::Decrypt)?;
             let salt = unb64(slot.salt.as_deref().ok_or(Error::Decrypt)?)?;
-            let k = crypto::argon2id(password.as_bytes(), &salt, p)?;
-            Ok(slot_secret(k.as_ref(), SlotKind::Password))
+            let k = crypto::argon2id(password.as_bytes(), &salt)?;
+            slot_secret(k.as_ref(), SlotKind::Password)
         })
     }
 
     /// Unlocks with the recovery code.
     pub fn unlock_recovery(&self, code: &str) -> Result<Unlocked> {
         let raw = parse_recovery(code)?;
-        let sk = slot_secret(&raw, SlotKind::Recovery);
-        self.try_slots(SlotKind::Recovery, 4, |_| Ok(sk.clone()))
+        self.try_slots(SlotKind::Recovery, 4, |_| {
+            slot_secret(&raw, SlotKind::Recovery)
+        })
     }
 
     /// Unlocks with a passkey's PRF output for `credential` (base64url id).
     pub fn unlock_passkey(&self, credential: &str, prf: &[u8]) -> Result<Unlocked> {
-        let sk = slot_secret(prf, SlotKind::Passkey);
+        let sk = slot_secret(prf, SlotKind::Passkey)?;
         for slot in
             self.keyring.slots.iter().filter(|s| {
                 s.kind == SlotKind::Passkey && s.credential.as_deref() == Some(credential)
@@ -497,8 +473,8 @@ impl VaultFile {
         let slot = self
             .device_slot(device)
             .ok_or_else(|| Error::Entry("this device's quick unlock was removed".into()))?;
-        let material = device_material(device_key, pin, slot.salt.as_deref(), slot.argon2)?;
-        let dek = open_slot(&self.id, slot, &slot_secret(&material, SlotKind::Device))?;
+        let material = device_material(device_key, pin, slot.salt.as_deref())?;
+        let dek = open_slot(&self.id, slot, &slot_secret(&material, SlotKind::Device)?)?;
         let mut v = self.unlock_dek(&dek)?;
         v.opened_by = Some(slot.id.clone());
         Ok(v)
@@ -510,17 +486,12 @@ impl VaultFile {
             return Err(Error::Decrypt);
         }
         if !crypto::ct_eq(
-            keyring_mac(dek, &self.id, &self.key_id, &self.keyring).as_bytes(),
+            keyring_mac(dek, &self.id, &self.key_id, &self.keyring)?.as_bytes(),
             self.mac.as_bytes(),
         ) {
             return Err(Error::Decrypt);
         }
-        let plain = crypto::open(
-            dek,
-            &unb64(&self.nonce)?,
-            &content_aad(&self.id, &self.key_id),
-            &unb64(&self.ct)?,
-        )?;
+        let plain = crypto::open(dek, &content_aad(&self.id, &self.key_id), &unb64(&self.ct)?)?;
         let data: VaultData =
             serde_json::from_slice(&plain).map_err(|e| Error::format("vault content", e))?;
         Ok(Unlocked {
@@ -624,12 +595,7 @@ pub enum KeyringChange {
 
 impl Unlocked {
     /// A new empty vault protected by `password`, with a recovery slot.
-    pub fn create(
-        password: &str,
-        params: Argon2Params,
-        now_ms: u64,
-        device: &str,
-    ) -> Result<Created> {
+    pub fn create(password: &str, now_ms: u64, device: &str) -> Result<Created> {
         let id = random_id(16)?;
         let dek = crypto::random_key()?;
         let mut v = Unlocked {
@@ -646,7 +612,7 @@ impl Unlocked {
             },
             data: VaultData::default(),
         };
-        let pw = v.password_slot(password, params, now_ms, device)?;
+        let pw = v.password_slot(password, now_ms, device)?;
         v.keyring.slots.push(pw);
         let (code, slot) = v.recovery_slot(now_ms, device)?;
         v.keyring.slots.push(slot);
@@ -670,7 +636,7 @@ impl Unlocked {
     fn new_slot(
         &mut self,
         kind: SlotKind,
-        sk: &StaticSecret,
+        sk: &SecretKey,
         now_ms: u64,
         device: &str,
     ) -> Result<Slot> {
@@ -678,11 +644,8 @@ impl Unlocked {
         Ok(Slot {
             id: random_id(8)?,
             kind,
-            public: b64(PublicKey::from(sk).as_bytes()),
-            epk: String::new(),
-            nonce: String::new(),
+            public: b64(&sk.public_key().to_bytes()),
             wrapped: String::new(),
-            argon2: None,
             salt: None,
             credential: None,
             prf_salt: None,
@@ -711,25 +674,18 @@ impl Unlocked {
         Stamp::next(&last, now_ms, device)
     }
 
-    fn password_slot(
-        &mut self,
-        password: &str,
-        params: Argon2Params,
-        now_ms: u64,
-        device: &str,
-    ) -> Result<Slot> {
+    fn password_slot(&mut self, password: &str, now_ms: u64, device: &str) -> Result<Slot> {
         if password.is_empty() {
             return Err(Error::Entry("empty password".into()));
         }
-        let salt = crypto::random_bytes(16)?;
-        let k = crypto::argon2id(password.as_bytes(), &salt, params)?;
+        let salt = crypto::new_salt();
+        let k = crypto::argon2id(password.as_bytes(), &salt)?;
         let mut slot = self.new_slot(
             SlotKind::Password,
-            &slot_secret(k.as_ref(), SlotKind::Password),
+            &slot_secret(k.as_ref(), SlotKind::Password)?,
             now_ms,
             device,
         )?;
-        slot.argon2 = Some(params);
         slot.salt = Some(b64(&salt));
         seal_slot(&self.id, &mut slot, &self.dek)?;
         Ok(slot)
@@ -739,7 +695,7 @@ impl Unlocked {
         let (code, raw) = new_recovery_code()?;
         let mut slot = self.new_slot(
             SlotKind::Recovery,
-            &slot_secret(&raw, SlotKind::Recovery),
+            &slot_secret(&raw, SlotKind::Recovery)?,
             now_ms,
             device,
         )?;
@@ -778,7 +734,7 @@ impl Unlocked {
             if let Ok(old) = unb64(&k.key) {
                 endorsements.push(Endorsement {
                     from: k.id.clone(),
-                    mac: endorsement_mac(&old, &self.id, &k.id, &self.key_id),
+                    mac: endorsement_mac(&old, &self.id, &k.id, &self.key_id)?,
                 });
             }
         }
@@ -793,14 +749,8 @@ impl Unlocked {
 
     /// Replaces the master password (and rotates the key: the old password, and every old copy
     /// of the file, stop giving access to what follows).
-    pub fn set_password(
-        &mut self,
-        password: &str,
-        params: Argon2Params,
-        now_ms: u64,
-        device: &str,
-    ) -> Result<()> {
-        let slot = self.password_slot(password, params, now_ms, device)?;
+    pub fn set_password(&mut self, password: &str, now_ms: u64, device: &str) -> Result<()> {
+        let slot = self.password_slot(password, now_ms, device)?;
         self.keyring.slots.retain(|s| s.kind != SlotKind::Password);
         self.keyring.slots.insert(0, slot);
         self.rotate(now_ms, device)
@@ -830,7 +780,7 @@ impl Unlocked {
         }
         let mut slot = self.new_slot(
             SlotKind::Passkey,
-            &slot_secret(prf, SlotKind::Passkey),
+            &slot_secret(prf, SlotKind::Passkey)?,
             now_ms,
             device,
         )?;
@@ -859,23 +809,16 @@ impl Unlocked {
         device: &str,
     ) -> Result<Zeroizing<Vec<u8>>> {
         let key = Zeroizing::new(crypto::random_bytes(32)?);
-        let (salt, argon) = match pin {
-            Some(_) => (
-                Some(b64(&crypto::random_bytes(16)?)),
-                Some(Argon2Params::KEY),
-            ),
-            None => (None, None),
-        };
-        let material = device_material(&key, pin, salt.as_deref(), argon)?;
+        let salt = pin.map(|_| b64(&crypto::new_salt()));
+        let material = device_material(&key, pin, salt.as_deref())?;
         let mut slot = self.new_slot(
             SlotKind::Device,
-            &slot_secret(&material, SlotKind::Device),
+            &slot_secret(&material, SlotKind::Device)?,
             now_ms,
             device,
         )?;
         slot.device = Some(device_name.to_owned());
         slot.salt = salt;
-        slot.argon2 = argon;
         slot.label = label.to_owned();
         seal_slot(&self.id, &mut slot, &self.dek)?;
         self.keyring
@@ -943,15 +886,14 @@ impl Unlocked {
     /// Encrypts the content into a vault file (fresh nonce).
     pub fn seal(&self) -> Result<VaultFile> {
         let plain = Zeroizing::new(serde_json::to_vec(&self.data).expect("vault data serializes"));
-        let (nonce, ct) = crypto::seal(&self.dek, &content_aad(&self.id, &self.key_id), &plain)?;
+        let ct = crypto::seal(&self.dek, &content_aad(&self.id, &self.key_id), &plain)?;
         Ok(VaultFile {
             format: FORMAT.into(),
             v: VERSION,
             id: self.id.clone(),
             key_id: self.key_id.clone(),
-            mac: keyring_mac(&self.dek, &self.id, &self.key_id, &self.keyring),
+            mac: keyring_mac(&self.dek, &self.id, &self.key_id, &self.keyring)?,
             keyring: self.keyring.clone(),
-            nonce: b64(&nonce),
             ct: b64(&ct),
         })
     }
@@ -1104,20 +1046,26 @@ impl Unlocked {
 
     /// Encrypts device-local data (the web app's sync settings) with a key derived from the DEK.
     pub fn seal_local(&self, plain: &[u8]) -> Result<String> {
-        let key = crypto::hkdf(self.dek.as_ref(), self.id.as_bytes(), b"otpx local data v1");
-        let (nonce, ct) = crypto::seal(&key, b"otpx-local-data:v1", plain)?;
-        Ok(format!(
-            "{}.{}",
-            crypto::b64url(&nonce),
-            crypto::b64url(&ct)
-        ))
+        let key = crypto::hkdf(
+            self.dek.as_ref(),
+            self.id.as_bytes(),
+            b"otpx/v3/local-data-key",
+        );
+        let ct = crypto::seal(&key, b"otpx/v3/local-data", plain)?;
+        Ok(format!("3.{}", crypto::b64url(&ct)))
     }
 
     /// Decrypts what [`Unlocked::seal_local`] produced.
     pub fn open_local(&self, sealed: &str) -> Result<Zeroizing<Vec<u8>>> {
-        let (n, c) = sealed.split_once('.').ok_or(Error::Decrypt)?;
-        let key = crypto::hkdf(self.dek.as_ref(), self.id.as_bytes(), b"otpx local data v1");
-        crypto::open(&key, &unb64(n)?, b"otpx-local-data:v1", &unb64(c)?)
+        let key = crypto::hkdf(
+            self.dek.as_ref(),
+            self.id.as_bytes(),
+            b"otpx/v3/local-data-key",
+        );
+        let body = sealed
+            .strip_prefix("3.")
+            .ok_or_else(|| Error::format("local data", "unknown version"))?;
+        crypto::open(&key, b"otpx/v3/local-data", &unb64(body)?)
     }
 }
 
@@ -1126,10 +1074,8 @@ mod tests {
     use super::*;
     use crate::model::Entry;
 
-    const P: Argon2Params = Argon2Params::TEST;
-
     fn new_vault() -> Created {
-        Unlocked::create("hunter2", P, 1, "a").unwrap()
+        Unlocked::create("hunter2", 1, "a").unwrap()
     }
 
     fn reopen(v: &Unlocked) -> VaultFile {
@@ -1165,7 +1111,7 @@ mod tests {
         let mut c = new_vault();
         let old_file = reopen(&c.vault);
         let old_dek = *c.vault.dek();
-        c.vault.set_password("new pass", P, 2, "a").unwrap();
+        c.vault.set_password("new pass", 2, "a").unwrap();
         c.vault
             .data
             .add(Entry::new("Later", "x", vec![9; 10]), 3, "a")
@@ -1192,7 +1138,7 @@ mod tests {
     fn keyring_tampering_is_detected() {
         let c = new_vault();
         let good = c.vault.seal().unwrap();
-        let other = Unlocked::create("attacker", P, 1, "x").unwrap();
+        let other = Unlocked::create("attacker", 1, "x").unwrap();
         let mut forged = good.clone();
         forged.keyring.slots = other.vault.seal().unwrap().keyring.slots;
         assert!(forged.unlock_password("attacker").is_err());
@@ -1203,9 +1149,9 @@ mod tests {
         let mut relabeled = good.clone();
         relabeled.keyring.slots[1].kind = SlotKind::Password;
         assert!(relabeled.unlock_recovery(&c.recovery_code).is_err());
-        let mut cheap = good;
-        cheap.keyring.slots[0].argon2 = Some(Argon2Params { m: 32, t: 1, p: 1 });
-        assert!(cheap.unlock_password("hunter2").is_err());
+        let mut resalted = good;
+        resalted.keyring.slots[0].salt = Some(b64(&[0u8; 16]));
+        assert!(resalted.unlock_password("hunter2").is_err());
     }
 
     /// A remote that knows no secret seals a key of its own to the victim's public slots: the
@@ -1246,7 +1192,7 @@ mod tests {
         let file = reopen(&c.vault);
         let mut a = file.unlock_password("hunter2").unwrap();
         let mut b = file.unlock_password("hunter2").unwrap();
-        a.set_password("changed", P, 50, "a").unwrap();
+        a.set_password("changed", 50, "a").unwrap();
         a.data.add(Entry::new("A", "a", vec![1]), 51, "a").unwrap();
         b.data.add(Entry::new("B", "b", vec![2]), 52, "b").unwrap();
         b.add_device("b:pin", "B", Some("1234"), 53, "b").unwrap();
@@ -1274,7 +1220,7 @@ mod tests {
         // Several rotations later, a device still on the first key follows them too.
         let mut a2 = merged.unlock_password("changed").unwrap();
         a2.reset_recovery(70, "a").unwrap();
-        a2.set_password("third", P, 71, "a").unwrap();
+        a2.set_password("third", 71, "a").unwrap();
         let far = reopen(&a2);
         let laggard = file.unlock_password("hunter2").unwrap();
         assert_eq!(far.trust(&laggard), Trust::Endorsed);
@@ -1286,7 +1232,7 @@ mod tests {
         let file = reopen(&c.vault);
         let mut a = file.unlock_password("hunter2").unwrap();
         let mut b = file.unlock_password("hunter2").unwrap();
-        a.set_password("new-pw", P, 50, "a").unwrap();
+        a.set_password("new-pw", 50, "a").unwrap();
         let code_b = b.reset_recovery(60, "b").unwrap();
         let af = reopen(&a);
         assert_eq!(af.trust(&b), Trust::Concurrent);
@@ -1313,11 +1259,11 @@ mod tests {
         let c = new_vault();
         let old = reopen(&c.vault);
         let mut owner = old.unlock_password("hunter2").unwrap();
-        owner.set_password("new-pw", P, 50, "owner").unwrap();
+        owner.set_password("new-pw", 50, "owner").unwrap();
         let published = reopen(&owner);
         let mut forged = old.unlock_password("hunter2").unwrap();
         forged
-            .set_password("attacker-pw", P, 9_000_000_000_000, "x")
+            .set_password("attacker-pw", 9_000_000_000_000, "x")
             .unwrap();
         let owner_slot = published
             .keyring
@@ -1373,8 +1319,8 @@ mod tests {
         let file = reopen(&c.vault);
         let mut a = file.unlock_password("hunter2").unwrap();
         let mut b = file.unlock_password("hunter2").unwrap();
-        a.set_password("pA", P, 50, "a").unwrap();
-        b.set_password("pB", P, 60, "b").unwrap();
+        a.set_password("pA", 50, "a").unwrap();
+        b.set_password("pB", 60, "b").unwrap();
         let af = reopen(&a);
         assert_eq!(af.trust(&b), Trust::Concurrent);
         // Only pA opens A's copy; B's own newer pB wins the merge, and that is fine.
@@ -1391,7 +1337,7 @@ mod tests {
         let c = new_vault();
         let before = reopen(&c.vault);
         let mut a = before.unlock_password("hunter2").unwrap();
-        a.set_password("rotated", P, 10, "a").unwrap();
+        a.set_password("rotated", 10, "a").unwrap();
         assert_eq!(before.trust(&a), Trust::Stale);
     }
 
@@ -1437,7 +1383,7 @@ mod tests {
             .vault
             .add_device("dev1:pin", "Mac PIN", Some("1234"), 3, "a")
             .unwrap();
-        c.vault.set_password("next", P, 4, "a").unwrap();
+        c.vault.set_password("next", 4, "a").unwrap();
         let f = reopen(&c.vault);
         assert!(f.unlock_device("dev1:touchid", &touch, None).is_ok());
         assert!(f.unlock_device("dev1:pin", &pin, Some("1234")).is_ok());
@@ -1459,6 +1405,62 @@ mod tests {
         assert_eq!(c.vault.open_local(&sealed).unwrap().as_slice(), b"token");
         let other = new_vault();
         assert!(other.vault.open_local(&sealed).is_err());
+        assert!(c.vault.open_local(&sealed[2..]).is_err());
+        assert!(c.vault.open_local(&format!("2.{}", &sealed[2..])).is_err());
+    }
+
+    #[test]
+    fn slots_are_pqbox_max_and_bound_to_their_place() {
+        let c = new_vault();
+        let good = c.vault.seal().unwrap();
+        assert_eq!(good.v, VERSION);
+        for slot in &good.keyring.slots {
+            let pk = crypto::kem_public(&unb64(&slot.public).unwrap()).unwrap();
+            assert_eq!(pk.suite(), pqbox::Suite::Max);
+        }
+        // A sealed DEK moved from the recovery slot to the password slot is refused, even
+        // before the keyring MAC is checked.
+        let mut moved = good.clone();
+        moved.keyring.slots[0].wrapped = good.keyring.slots[1].wrapped.clone();
+        assert!(moved.unlock_password("hunter2").is_err());
+        // A flipped byte in a sealed DEK, the content or the MAC is refused.
+        let mut flipped = good.clone();
+        let mut w = unb64(&flipped.keyring.slots[0].wrapped).unwrap();
+        w[100] ^= 1;
+        flipped.keyring.slots[0].wrapped = b64(&w);
+        assert!(flipped.unlock_password("hunter2").is_err());
+        let mut ct = good.clone();
+        let mut b = unb64(&ct.ct).unwrap();
+        let last = b.len() - 1;
+        b[last] ^= 1;
+        ct.ct = b64(&b);
+        assert!(matches!(ct.unlock_password("hunter2"), Err(Error::Decrypt)));
+        let mut mac = good.clone();
+        mac.mac = b64(&[0u8; 32]);
+        assert!(mac.unlock_dek(c.vault.dek()).is_err());
+        // The content of another vault (another key) does not open under this one.
+        let other = Unlocked::create("hunter2", 1, "a")
+            .unwrap()
+            .vault
+            .seal()
+            .unwrap();
+        let mut swapped = good.clone();
+        swapped.ct = other.ct;
+        assert!(swapped.unlock_password("hunter2").is_err());
+        // Earlier and later versions are refused with a clear message.
+        for (v, says) in [(1, "older format"), (2, "older format"), (4, "update it")] {
+            let other = good.to_json().replace("\"v\": 3", &format!("\"v\": {v}"));
+            let e = VaultFile::parse(&other).unwrap_err().to_string();
+            assert!(e.contains(says), "v{v}: {e}");
+        }
+        // Costs are not read from the file: an `argon2` field from version 2 is ignored.
+        let with_costs = good.to_json().replacen(
+            "\"salt\":",
+            "\"argon2\": {\"m\": 8, \"t\": 1, \"p\": 1},\n        \"salt\":",
+            1,
+        );
+        let parsed = VaultFile::parse(&with_costs).unwrap();
+        assert!(parsed.unlock_password("hunter2").is_ok());
     }
 
     #[test]

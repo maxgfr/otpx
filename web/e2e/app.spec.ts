@@ -91,7 +91,7 @@ test('create, add, read codes, edit, share, lock and unlock', async ({ page, con
   await page.getByRole('link', { name: 'Share' }).click();
   await page.getByRole('button', { name: 'Make the link' }).click();
   const link = await page.locator('input.link-out').inputValue();
-  expect(link).toMatch(/#s=1\./);
+  expect(link).toMatch(/#s=3\./);
   await shot(page, '09-share');
 
   for (const [route, name] of [
@@ -178,4 +178,48 @@ test('English whatever the browser language, German from the settings, kept afte
   await expect(page.getByRole('heading', { name: 'Entsperren' })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('lang', 'de');
   await ctx.close();
+});
+
+test('a file remote opens an existing file as is, and leaves it alone once emptied', async ({ page }) => {
+  // The pickers hand out a file of the origin private file system: a real file handle. The
+  // save picker truncates in Chromium, so picking an existing file must not go through it.
+  await page.addInitScript(() => {
+    const file = async () =>
+      (await navigator.storage.getDirectory()).getFileHandle('vault.otpx', { create: true });
+    Object.assign(window, {
+      showOpenFilePicker: async () => [await file()],
+      showSaveFilePicker: async () => {
+        throw new Error('the save picker was used');
+      },
+    });
+  });
+  const read = () =>
+    page.evaluate(async () => {
+      const dir = await navigator.storage.getDirectory();
+      return (await (await dir.getFileHandle('vault.otpx', { create: true })).getFile()).text();
+    });
+  const toast = page.locator('#toast');
+  await createVault(page);
+  await page.goto('/#/sync');
+  await page.getByText('A file on this computer').click();
+  await page.getByRole('button', { name: 'Use an existing file' }).click();
+  await expect(toast).toContainText('vault.otpx: Synced: sent.');
+  expect(await read()).not.toBe('');
+
+  // Emptied behind otpx's back: the sync refuses to write and asks.
+  await page.evaluate(async () => {
+    const dir = await navigator.storage.getDirectory();
+    const w = await (await dir.getFileHandle('vault.otpx')).createWritable();
+    await w.close();
+  });
+  await page.goto('/#/');
+  await page.goto('/#/sync');
+  await page.getByRole('button', { name: 'Sync now', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'The file is empty' })).toBeVisible();
+  await shot(page, '16-file-emptied');
+  expect(await read()).toBe('');
+  await page.getByRole('button', { name: "Write this browser's vault to it" }).click();
+  await expect(toast).toContainText('vault.otpx: Synced: sent.');
+  await expect(page.getByRole('alert').filter({ hasText: 'The file is empty' })).toHaveCount(0);
+  expect(await read()).not.toBe('');
 });

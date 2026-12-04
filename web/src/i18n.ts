@@ -13,7 +13,7 @@ const en = {
   'search.placeholder': 'Search',
   'welcome.title': 'otpx',
   'welcome.lead':
-    'An encrypted vault only you can open, kept where you choose: a private GitHub repository, a gist or a file. The same vault opens in the otpx terminal app.',
+    'An encrypted vault only you can open (post-quantum hybrid encryption: ML-KEM-1024 + P-384, XChaCha20-Poly1305), kept where you choose: a private GitHub repository, a gist or a file. The same vault opens in the otpx terminal app.',
   'welcome.create': 'Create a vault',
   'welcome.create.hint': 'A master password, then a recovery code to write down.',
   'welcome.github': 'Get my vault from GitHub',
@@ -192,7 +192,13 @@ const en = {
   'sync.local.lead': "Opened by `otpx web`: changes go straight to the terminal's vault.",
   'sync.file': 'A file on this computer',
   'sync.file.lead': 'A vault.otpx in iCloud Drive, Dropbox or any synced folder (Chrome and Edge).',
-  'sync.file.pick': 'Choose the file',
+  'sync.file.open': 'Use an existing file',
+  'sync.file.create': 'Create a new file',
+  'sync.file.create.hint':
+    'To sync with a vault.otpx you already have, use the existing file: choosing it under “Create a new file” replaces it.',
+  'sync.file.emptied':
+    "The file is empty, but it held the vault at the last sync: otpx did not write to it. Restore it (from the trash or your cloud folder's history), or write this browser's vault to it.",
+  'sync.file.overwrite': "Write this browser's vault to it",
   'sync.add': 'Add the remote',
   'sync.done': 'Synced: {result}.',
   'sync.result.up': 'up to date',
@@ -311,7 +317,7 @@ const de: Record<Key, string> = {
   'search.placeholder': 'Suchen',
   'welcome.title': 'otpx',
   'welcome.lead':
-    'Ein verschlüsselter Tresor, den nur Sie öffnen können, gespeichert, wo Sie wollen: in einem privaten GitHub-Repository, einem Gist oder einer Datei. Derselbe Tresor öffnet sich auch in der otpx-Terminal-App.',
+    'Ein verschlüsselter Tresor, den nur Sie öffnen können (hybride Post-Quanten-Verschlüsselung: ML-KEM-1024 + P-384, XChaCha20-Poly1305), gespeichert, wo Sie wollen: in einem privaten GitHub-Repository, einem Gist oder einer Datei. Derselbe Tresor öffnet sich auch in der otpx-Terminal-App.',
   'welcome.create': 'Tresor erstellen',
   'welcome.create.hint': 'Ein Master-Passwort, dann ein Wiederherstellungscode zum Aufschreiben.',
   'welcome.github': 'Meinen Tresor von GitHub laden',
@@ -499,7 +505,13 @@ const de: Record<Key, string> = {
   'sync.file': 'Eine Datei auf diesem Computer',
   'sync.file.lead':
     'Eine vault.otpx in iCloud Drive, Dropbox oder einem synchronisierten Ordner (Chrome und Edge).',
-  'sync.file.pick': 'Datei auswählen',
+  'sync.file.open': 'Vorhandene Datei verwenden',
+  'sync.file.create': 'Neue Datei erstellen',
+  'sync.file.create.hint':
+    'Um mit einer vorhandenen vault.otpx zu synchronisieren, verwenden Sie die vorhandene Datei: Unter „Neue Datei erstellen“ gewählt, wird sie ersetzt.',
+  'sync.file.emptied':
+    'Die Datei ist leer, enthielt bei der letzten Synchronisierung aber den Tresor: otpx hat nicht hineingeschrieben. Stellen Sie sie wieder her (aus dem Papierkorb oder dem Verlauf Ihres Cloud-Ordners) oder schreiben Sie den Tresor dieses Browsers hinein.',
+  'sync.file.overwrite': 'Den Tresor dieses Browsers hineinschreiben',
   'sync.add': 'Remote hinzufügen',
   'sync.done': 'Synchronisiert: {result}.',
   'sync.result.up': 'aktuell',

@@ -106,7 +106,7 @@ fn secured<R: std::io::Read>(mut r: Response<R>) -> Response<R> {
 }
 
 fn version_of(text: &str) -> Version {
-    data_encoding::HEXLOWER.encode(&<sha2::Sha256 as sha2::Digest>::digest(text.as_bytes())[..16])
+    data_encoding::HEXLOWER.encode(&otpx_core::crypto::sha256(text.as_bytes())[..16])
 }
 
 /// Serves until Ctrl-C.
