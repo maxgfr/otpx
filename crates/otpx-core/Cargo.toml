@@ -35,7 +35,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 prost = { version = "0.14", default-features = false, features = ["derive", "std"] }
 rqrr = "0.11"
-qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 # totp-cli credentials are age files with a scrypt passphrase (import only).
 age = { version = "0.13", default-features = false, features = ["armor"] }
