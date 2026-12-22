@@ -695,6 +695,37 @@ fn parallel_commands_do_not_lose_or_repeat_anything() {
 }
 
 #[test]
+fn changing_the_password_keeps_what_another_process_saved() {
+    use std::io::Write;
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH]);
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_otpx"));
+    let mut passwd = c
+        .env_clear()
+        .env("HOME", &d.dir)
+        .env("OTPX_CONFIG_DIR", d.dir.join("cfg"))
+        .env("OTPX_DATA_DIR", d.dir.join("data"))
+        .env("OTPX_KEYCHAIN", "0")
+        .env("OTPX_NO_INPUT", "1")
+        .args(["passwd", "--password-stdin"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The vault is open there, waiting for the new password: add an account meanwhile.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    d.ok(&["add", AWS]);
+    let mut input = passwd.stdin.take().unwrap();
+    input.write_all(b"another long password\n").unwrap();
+    drop(input);
+    assert!(passwd.wait().unwrap().success());
+    let mut labels = d.labels();
+    labels.sort();
+    assert_eq!(labels, ["AWS (root)", "GitHub (me)"]);
+}
+
+#[test]
 fn bad_arguments_are_refused_and_reported() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");

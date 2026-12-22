@@ -351,20 +351,16 @@ pub fn enable_quick(
 pub fn disable_quick(ctx: &Ctx, method: &str) -> anyhow::Result<()> {
     let secrets = ctx.secrets();
     if let Ok(mut s) = open(ctx) {
-        let device = ctx.config().device_id;
+        let slot = device_slot(ctx, method);
         if s.vault
             .keyring
             .slots
             .iter()
-            .any(|x| x.device.as_deref() == Some(device_slot(ctx, method).as_str()))
+            .any(|x| x.device.as_deref() == Some(slot.as_str()))
         {
-            sync_before_rotation(ctx, &mut s);
-        }
-        if s.vault
-            .remove_device(&device_slot(ctx, method), now_ms(), &device)
-            .map_err(core_failure)?
-        {
-            save(ctx, &mut s)?;
+            rotate(ctx, &mut s, |v, device| {
+                v.remove_device(&slot, now_ms(), device)
+            })?;
         }
     }
     if method == "pin" {
@@ -472,13 +468,34 @@ pub fn rekey(
 
 /// Before changing the key here, take what other devices pushed (a rotation retires their
 /// copies under the old key, so they would otherwise come back only when they sync again).
-pub fn sync_before_rotation(ctx: &Ctx, s: &mut Session) {
+fn sync_before_rotation(ctx: &Ctx, s: &mut Session) {
     if ctx.may_auto_sync()
         && !ctx.config().remotes.is_empty()
         && let Err(e) = crate::sync::sync_all(ctx, s, None)
     {
         ctx.ui.warn(&format!("could not sync before changing the key ({e:#}): changes other devices pushed meanwhile come back when they sync again"));
     }
+}
+
+/// Changes who can open the vault, which rotates its key. Syncs first, then merges, changes and
+/// writes in one step for every otpx process: a copy saved under the old key is never read
+/// again, so nothing may be saved between the merge and the write.
+pub fn rotate<T>(
+    ctx: &Ctx,
+    s: &mut Session,
+    change: impl FnOnce(&mut Unlocked, &str) -> otpx_core::Result<T>,
+) -> anyhow::Result<T> {
+    sync_before_rotation(ctx, s);
+    let device = ctx.config().device_id;
+    let out = {
+        let _lock = ctx.store.lock()?;
+        merge_disk(ctx, s)?;
+        let out = change(&mut s.vault, &device).map_err(core_failure)?;
+        write_locked(ctx, s)?;
+        out
+    };
+    auto_sync(ctx, s);
+    Ok(out)
 }
 
 /// Saves the vault: merges what another otpx wrote meanwhile, keeps a snapshot, writes, then

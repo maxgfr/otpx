@@ -313,11 +313,9 @@ pub fn passwd(a: PasswdArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     if let Some(w) = strength_warning(&pw) {
         ctx.ui.warn(w);
     }
-    session::sync_before_rotation(ctx, &mut s);
-    s.vault
-        .set_password(&pw, now_ms(), &ctx.config().device_id)
-        .map_err(core_failure)?;
-    session::save(ctx, &mut s)?;
+    session::rotate(ctx, &mut s, |v, device| {
+        v.set_password(&pw, now_ms(), device)
+    })?;
     ctx.ui.emit("password_changed", json!({}));
     ctx.ui
         .say("Master password changed (on every device after their next sync).");
@@ -339,12 +337,7 @@ pub struct RecoveryArgs {
 pub fn recovery(a: RecoveryArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     if a.reset {
         let mut s = session::open(ctx)?;
-        session::sync_before_rotation(ctx, &mut s);
-        let code = s
-            .vault
-            .reset_recovery(now_ms(), &ctx.config().device_id)
-            .map_err(core_failure)?;
-        session::save(ctx, &mut s)?;
+        let code = session::rotate(ctx, &mut s, |v, device| v.reset_recovery(now_ms(), device))?;
         ctx.update_config(|c| c.recovery_confirmed = false)?;
         show_recovery(ctx, &code);
         return Ok(ExitCode::SUCCESS);
