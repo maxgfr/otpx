@@ -87,7 +87,8 @@ In the web app: *Get my vault from GitHub*, or open the device link.
   RFC 4226/6238 HMAC-SHA-1/256/512 over the secret each service issued, and Aegis, 2FAS,
   andOTP and totp-cli backups use their own formats (scrypt or PBKDF2, AES-256-GCM, age).
 - GitHub tokens stay in the OS keychain (CLI) or encrypted with the vault key (web app).
-- Copied codes are cleared from the clipboard after 20 s.
+- Copied codes are cleared from the clipboard after 20 s. The CLI also marks them as secrets, so
+  clipboard histories and Universal Clipboard leave them out where the system allows it.
 - The web app has a strict Content Security Policy, Trusted Types, no third-party code and no
   server: it talks only to `api.github.com` when you set up sync. It is served from
   `maxgfr.github.io`, an origin shared with other sites; it stores only ciphertext and locks

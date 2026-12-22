@@ -3,6 +3,13 @@
 //! A detached `otpx __clear-clipboard` process takes the text on stdin, puts it on the
 //! clipboard, waits, and clears it if it is still the same text. On Linux the clipboard
 //! belongs to the process that set it, so that process must outlive the command anyway.
+//!
+//! What is copied is marked as a secret, so that clipboard histories leave it out:
+//! - macOS: `org.nspasteboard.ConcealedType` and `TransientType` (the convention clipboard
+//!   managers follow), and this Mac only, so Universal Clipboard does not send it to other
+//!   devices;
+//! - Linux: `x-kde-passwordManagerHint` (Klipper and the managers that follow it);
+//! - Windows: `ExcludeClipboardContentFromMonitorProcessing` (history and cloud clipboard).
 
 use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
@@ -67,31 +74,66 @@ fn hand_over(mut helper: Command, text: &str) -> anyhow::Result<()> {
 pub fn clear(args: ClearArgs) -> anyhow::Result<ExitCode> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
-    let mut cb =
-        arboard::Clipboard::new().map_err(|e| fail(exit::ERROR, format!("clipboard: {e}")))?;
-    let deadline = Instant::now() + Duration::from_secs(args.after);
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        use arboard::SetExtLinux;
-        if args.after > 0 {
-            // Serves the clipboard until the deadline, then lets go of it.
-            cb.set()
-                .wait_until(deadline)
-                .text(text)
-                .map_err(|e| fail(exit::ERROR, format!("clipboard: {e}")))?;
-            return Ok(ExitCode::SUCCESS);
-        }
-    }
-    cb.set_text(text.clone())
+    arboard::Clipboard::new()
+        .and_then(|cb| hold(cb, &text, Duration::from_secs(args.after)))
         .map_err(|e| fail(exit::ERROR, format!("clipboard: {e}")))?;
-    if args.after == 0 {
-        return Ok(ExitCode::SUCCESS);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Serves the clipboard for `secs`, then lets go of it; without a delay, until something else is
+/// copied (no clipboard manager keeps a secret for a process that is gone).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn hold(mut cb: arboard::Clipboard, text: &str, delay: Duration) -> Result<(), arboard::Error> {
+    use arboard::SetExtLinux;
+    let set = cb.set().exclude_from_history();
+    if delay.is_zero() {
+        set.wait().text(text)
+    } else {
+        set.wait_until(Instant::now() + delay).text(text)
     }
-    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+}
+
+/// Puts `text` on the clipboard, then clears it after `delay` (zero: never) if it is still there.
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn hold(mut cb: arboard::Clipboard, text: &str, delay: Duration) -> Result<(), arboard::Error> {
+    let since = Instant::now();
+    #[cfg(target_os = "macos")]
+    if !write_secret(&objc2_app_kit::NSPasteboard::generalPasteboard(), text) {
+        return Err(arboard::Error::ClipboardOccupied);
+    }
+    #[cfg(windows)]
+    {
+        use arboard::SetExtWindows;
+        cb.set().exclude_from_monitoring().text(text)?;
+    }
+    if delay.is_zero() {
+        return Ok(());
+    }
+    std::thread::sleep(delay.saturating_sub(since.elapsed()));
     if cb.get_text().is_ok_and(|now| now == text) {
         let _ = cb.clear();
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
+}
+
+/// Writes `text` for this Mac only, marked as a secret (`arboard` has neither the host-only
+/// option nor the transient type).
+#[cfg(target_os = "macos")]
+fn write_secret(pasteboard: &objc2_app_kit::NSPasteboard, text: &str) -> bool {
+    use objc2_app_kit::NSPasteboardContentsOptions;
+    use objc2_foundation::{NSString, ns_string};
+    pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
+    let written = pasteboard.setString_forType(
+        &NSString::from_str(text),
+        ns_string!("public.utf8-plain-text"),
+    );
+    for mark in [
+        ns_string!("org.nspasteboard.ConcealedType"),
+        ns_string!("org.nspasteboard.TransientType"),
+    ] {
+        pasteboard.setString_forType(ns_string!(""), mark);
+    }
+    written
 }
 
 #[cfg(all(test, unix))]
@@ -105,5 +147,28 @@ mod tests {
         let mut waiting = Command::new("sleep");
         waiting.arg("1");
         assert!(hand_over(waiting, "123456").is_ok());
+    }
+
+    // On a pasteboard of its own: the user's clipboard is left alone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_is_marked_as_a_secret_and_still_pastes() {
+        use objc2_foundation::NSString;
+        let pasteboard = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
+        assert!(write_secret(&pasteboard, "123456"));
+        let types: Vec<String> = pasteboard
+            .types()
+            .unwrap()
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        for mark in [
+            "org.nspasteboard.ConcealedType",
+            "org.nspasteboard.TransientType",
+        ] {
+            assert!(types.iter().any(|t| t == mark), "{types:?}");
+        }
+        let pasted = pasteboard.stringForType(&NSString::from_str("public.utf8-plain-text"));
+        assert_eq!(pasted.unwrap().to_string(), "123456");
     }
 }

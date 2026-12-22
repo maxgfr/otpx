@@ -39,6 +39,16 @@ supply_chain() {
   cargo deny check && cargo audit
 }
 
+rust_tests() {
+  local run=()
+  # The clipboard test needs an X server.
+  if [ "$(uname)" = Linux ] && [ -z "${DISPLAY:-}" ]; then
+    need_tool xvfb-run "apt install xvfb" || return 1
+    run=(xvfb-run -a)
+  fi
+  "${run[@]+"${run[@]}"}" cargo test --workspace --locked --features otpx/embed-web
+}
+
 wasm_test() {
   wasm-pack test --node crates/otpx-wasm
 }
@@ -65,7 +75,7 @@ stage fmt cargo fmt --all --check
 stage clippy cargo clippy --workspace --all-targets --locked -- -D warnings
 stage clippy-wasm32 cargo clippy -p otpx-core -p otpx-wasm --target wasm32-unknown-unknown --locked -- -D warnings
 stage build-web scripts/build-web.sh
-stage test cargo test --workspace --locked --features otpx/embed-web
+stage test rust_tests
 stage wasm-test wasm_test
 stage web web_checks
 stage e2e e2e

@@ -12,7 +12,10 @@
   the macOS Keychain / Secret Service), `keychain-persistent`, `always-ask`.
   Touch ID (`otpx quick-unlock enable touchid`) gates the keychain read; a PIN
   works on that device only and is erased after 5 wrong tries.
-- Clipboard copies are cleared after 20 s (vault setting).
+- Clipboard copies are cleared after 20 s (vault setting). The CLI marks them as secrets for
+  clipboard histories, and keeps them on this Mac (no Universal Clipboard); the web app cannot.
+- `otpx backup restore` of a snapshot from before a password change stops and says which password
+  opens it: the user runs the `otpx import <snapshot>` it prints, in their own terminal.
 - The web app at maxgfr.github.io shares an origin with other sites of that
   domain; it stores only ciphertext and locks after inactivity. `otpx web`
   serves the same app from localhost for an isolated origin.

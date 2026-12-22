@@ -760,3 +760,54 @@ fn google_export_counts_what_it_wrote() {
     let events = d.json(&["export", "-f", "google", "-o", out.to_str().unwrap()]);
     assert_eq!(events.last().unwrap()["count"], 1);
 }
+
+/// Needs an X server: `scripts/check.sh` runs the tests under xvfb on Linux.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copied_code_can_be_pasted_then_goes() {
+    use std::io::Write;
+    use std::time::Duration;
+    let Ok(display) = std::env::var("DISPLAY") else {
+        assert!(std::env::var_os("CI").is_none(), "no X server in CI");
+        return;
+    };
+    let copy = |after: &str, text: &str| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_otpx"));
+        c.env_clear()
+            .env("DISPLAY", &display)
+            .env("OTPX_KEYCHAIN", "0");
+        if let Some(auth) = std::env::var_os("XAUTHORITY") {
+            c.env("XAUTHORITY", auth);
+        }
+        let t = tempfile::tempdir().unwrap();
+        let mut child = c
+            .env("HOME", t.path())
+            .args(["__clear-clipboard", "--after", after])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(text.as_bytes()).unwrap();
+        child
+    };
+    let becomes = |want: Option<&str>| {
+        (0..60).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            let now = arboard::Clipboard::new().unwrap().get_text().ok();
+            now.as_deref() == want
+        })
+    };
+    let mut first = copy("2", "123456");
+    assert!(becomes(Some("123456")));
+    assert!(becomes(None), "cleared after the delay");
+    assert!(first.wait().unwrap().success());
+    // Never cleared (delay 0): it stays until something else is copied.
+    let mut kept = copy("0", "654321");
+    assert!(becomes(Some("654321")));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(becomes(Some("654321")));
+    let mut next = copy("2", "111111");
+    assert!(becomes(Some("111111")));
+    assert!(kept.wait().unwrap().success());
+    assert!(next.wait().unwrap().success());
+}

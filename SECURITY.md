@@ -165,6 +165,24 @@ profile reserved for otpx. The app only talks to `otpx web`'s local API when ser
 browsers that do not let the page read the clipboard get cleared whatever it holds by then, and
 only when the page has focus (a clear that comes due in the background happens when it is back).
 
+What the CLI copies is also marked as a secret, for clipboard histories to leave it out:
+
+- macOS: the `org.nspasteboard` concealed and transient types, a convention clipboard managers
+  follow, and a pasteboard limited to this Mac, so Universal Clipboard does not offer it to your
+  other devices;
+- Linux: `x-kde-passwordManagerHint`, which Klipper and some other managers follow. With clearing
+  off, the helper serves the text until something else is copied. GNOME extensions and managers
+  that ignore the hint can still record it.
+
+These marks are requests: a program that reads the clipboard can ignore them. Browsers have no
+equivalent, so what the **web app** copies can enter a clipboard history or Universal Clipboard
+until it is cleared, and stay in a history after that. Copy with the CLI when that matters.
+
+**`otpx web`.** The web app gets the token of the local API in the URL fragment. Other users of the
+machine can read the arguments of the browser's process, so it is started with the path of a page
+only you can read, which redirects to that URL. The page is removed once the token was used, or
+after a minute. The token dies with `otpx web`.
+
 **Not protected against.** Malware running as you while the vault is unlocked; someone who
 knows your master password or holds your recovery code; a phishing site you type codes into.
 
