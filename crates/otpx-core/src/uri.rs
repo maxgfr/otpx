@@ -16,9 +16,7 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'@');
 
 fn decode(text: &str) -> String {
-    percent_decode_str(&text.replace('+', "%20"))
-        .decode_utf8_lossy()
-        .into_owned()
+    percent_decode_str(text).decode_utf8_lossy().into_owned()
 }
 
 fn encode(text: &str) -> String {
@@ -55,7 +53,8 @@ pub fn parse(uri: &str) -> Result<Entry> {
     let mut entry = Entry::new("", "", Vec::new());
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        let v = decode(v);
+        // A `+` is a space in a query, but not in the label, which is a path.
+        let v = decode(&v.replace('+', "%20"));
         match k.to_ascii_lowercase().as_str() {
             "secret" => secret = Some(b32::decode(&v)?),
             "issuer" => {
@@ -163,6 +162,9 @@ mod tests {
         // Lowercase secret, `+` for spaces, issuer only in the parameter.
         let q = parse("OTPAUTH://TOTP/me?secret=jbswy3dpehpk3pxp&issuer=My+Bank").unwrap();
         assert_eq!((q.issuer.as_str(), q.account.as_str()), ("My Bank", "me"));
+        // In the label (a path) a `+` is a plus: plus-addressed emails keep it.
+        let p = parse("otpauth://totp/GitHub:me+work@x.org?secret=JBSWY3DPEHPK3PXP").unwrap();
+        assert_eq!(p.account, "me+work@x.org");
         assert!(parse("otpauth://totp/x").is_err());
         assert!(parse("https://example.com").is_err());
         assert!(parse("otpauth://xotp/x?secret=JBSWY3DP").is_err());

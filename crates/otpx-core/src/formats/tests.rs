@@ -300,6 +300,96 @@ fn format_names() {
 }
 
 #[test]
+fn raw_separators_in_names_do_not_cut_a_uri() {
+    let one = |t: &str| {
+        let got = import(t.as_bytes(), Format::Uris, None).unwrap();
+        assert_eq!(got.skipped, Vec::<String>::new(), "{t}");
+        assert_eq!(got.entries.len(), 1, "{t}");
+        let e = &got.entries[0];
+        (
+            e.issuer.clone(),
+            e.account.clone(),
+            e.secret_b32(),
+            e.digits,
+        )
+    };
+    let s = "JBSWY3DPEHPK3PXP";
+    for (uri, issuer, account) in [
+        (
+            format!("otpauth://totp/My Service:me@x.org?secret={s}"),
+            "My Service",
+            "me@x.org",
+        ),
+        (
+            format!("otpauth://totp/O'Reilly:me?secret={s}"),
+            "O'Reilly",
+            "me",
+        ),
+        (
+            format!("otpauth://totp/Smith, Inc:me?secret={s}"),
+            "Smith, Inc",
+            "me",
+        ),
+        (
+            format!("otpauth://totp/A \"B\" <C>:me?secret={s}"),
+            "A \"B\" <C>",
+            "me",
+        ),
+        (
+            format!("otpauth://totp/x:me?secret={s}&issuer=Bank (EU)"),
+            "Bank (EU)",
+            "me",
+        ),
+        (
+            format!("otpauth://totp/x:me?issuer=My Bank&secret={s}"),
+            "My Bank",
+            "me",
+        ),
+    ] {
+        assert_eq!(one(&uri), (issuer.into(), account.into(), s.into(), 6));
+    }
+    // A secret in groups of four, as many sites print it.
+    assert_eq!(
+        one("otpauth://totp/x:me?secret=JBSW Y3DP EHPK 3PXP&digits=8").2,
+        s
+    );
+    // What follows a URI is still not part of it.
+    for tail in [
+        " for details",
+        " # GitHub",
+        ", then this",
+        ")",
+        ".",
+        "\"",
+        " and more words",
+    ] {
+        assert_eq!(
+            one(&format!("otpauth://totp/x:me?secret={s}{tail}")).2,
+            s,
+            "{tail}"
+        );
+        let e = one(&format!("otpauth://totp/x:me?secret={s}&digits=8{tail}"));
+        assert_eq!((e.2.as_str(), e.3), (s, 8), "{tail}");
+    }
+    assert_eq!(
+        one(&format!(
+            "otpauth://totp/x:me?secret={s}&issuer=Bank # old phone"
+        ))
+        .0,
+        "Bank"
+    );
+    // Several on one line.
+    let two = format!("otpauth://totp/A:a?secret={s}, otpauth://totp/B:b?secret={s}&digits=8");
+    assert_eq!(
+        import(two.as_bytes(), Format::Uris, None)
+            .unwrap()
+            .entries
+            .len(),
+        2
+    );
+}
+
+#[test]
 fn hostile_google_batch_size_is_ignored() {
     // batch_size = i32::MAX used to allocate gigabytes in missing_batches().
     let uri = "otpauth-migration://offline?data=CiIKFDEyMzQ1Njc4OTAxMjM0NTY3ODkwEgFhGgFiIAEoATACEAEY/////wcoAQ==";

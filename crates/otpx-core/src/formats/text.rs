@@ -3,15 +3,72 @@
 use super::Imported;
 use crate::uri;
 
+/// What ends a URI inside other text.
+fn separator(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ',')
+}
+
+fn is_uri(t: &str) -> bool {
+    let l = t.get(..10).unwrap_or("").to_ascii_lowercase();
+    l == "otpauth://" || l == "otpauth-mi"
+}
+
 /// Every URI in `text`, wherever it appears (one per line, or inside other text).
 pub fn find_uris(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| {
-        c.is_whitespace() || c == '"' || c == '\'' || c == '<' || c == '>' || c == ','
+    text.lines().flat_map(|line| match whole_line(line) {
+        Some(u) => vec![u],
+        None => line
+            .split(separator)
+            .map(|t| t.trim_end_matches(['.', ';', ')']))
+            .filter(|t| is_uri(t))
+            .collect(),
     })
-    .map(|t| t.trim_end_matches(['.', ';', ')']))
-    .filter(|t| {
-        let l = t.get(..10).unwrap_or("").to_ascii_lowercase();
-        l == "otpauth://" || l == "otpauth-mi"
+}
+
+/// The URI a line starts with, when it is the only one there. Sites and people write names
+/// without encoding them, so the label and the issuer keep their spaces, commas, quotes and
+/// parentheses; any other parameter ends at the first separator, as inside other text.
+fn whole_line(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let line = line.split(" #").next().unwrap_or(line);
+    let head = line.get(..10)?;
+    if !head.eq_ignore_ascii_case("otpauth://")
+        || line[10..].to_ascii_lowercase().contains("otpauth")
+    {
+        return None;
+    }
+    let mut end = line.find('?')? + 1;
+    for param in line[end..].split_inclusive('&') {
+        let (key, value) = param.split_once('=').unwrap_or((param, ""));
+        let value = value.trim_end_matches('&').trim_end();
+        let cut = match key.to_ascii_lowercase().as_str() {
+            "issuer" => None,
+            "secret" if in_groups_of_four(value) => None,
+            _ => value.find(separator),
+        };
+        if let Some(i) = cut {
+            end += key.len() + 1 + i;
+            break;
+        }
+        end += param.len();
+    }
+    let mut uri = &line[..end];
+    loop {
+        let unbalanced = uri.matches(')').count() > uri.matches('(').count();
+        let cut = uri.trim_end_matches(|c| separator(c) || c == '.' || c == ';');
+        let cut = cut.strip_suffix(')').filter(|_| unbalanced).unwrap_or(cut);
+        if cut.len() == uri.len() {
+            return Some(uri);
+        }
+        uri = cut;
+    }
+}
+
+/// `JBSW Y3DP EHPK 3PXP`, how sites print secrets.
+fn in_groups_of_four(value: &str) -> bool {
+    let groups: Vec<&str> = value.split_whitespace().collect();
+    groups.split_last().is_some_and(|(last, first)| {
+        !first.is_empty() && last.len() <= 4 && first.iter().all(|g| g.len() == 4)
     })
 }
 
