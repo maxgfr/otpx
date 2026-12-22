@@ -34,7 +34,8 @@ and the process exits with that code. `otpx <command> --help` is the reference.
   They never go in a message, a command line or your output. When a command
   needs one, ask the user to run it themselves with `!` (it prompts without
   echoing): `! otpx unlock`, `! otpx init`, `! otpx sync setup github --repo you/otpx-vault`,
-  `! otpx passwd`. Do not set `OTPX_PASSWORD`. Do not read `~/.config/otpx/`.
+  `! otpx passwd`. If `!` gives no terminal to answer in, they run it in their own
+  terminal. Do not set `OTPX_PASSWORD`. Do not read `~/.config/otpx/`.
 - **Show codes, never secrets.** Do not run `otpx show --secret`, `otpx qr`,
   `otpx export …` to stdout, or `otpx share …` unless the user asks for that
   exact thing; then say what the output contains (a secret, a link that adds
@@ -58,8 +59,10 @@ Status first: `otpx status --json` (vault present, `unlocked`, entry count, remo
 - **List:** `otpx ls --json` (codes included; `--no-codes` for names only; `--tag work`).
 - **Add from a QR code on screen:** ask the user to run `! otpx add --screen` (macOS:
   they drag a rectangle around it), or save a screenshot and run
-  `otpx add --image <path> --json`. From a link the user pasted: `otpx add '<otpauth://…>' --json`
-  (prefer `--secret-stdin` style for raw secrets: have the user run it).
+  `otpx add --image <path> --json`.
+- **Add from a link or a typed secret:** both are secrets, and an argument stays in the
+  shell history. The user runs `otpx add -` in their own terminal and pastes the
+  `otpauth://` link, or `otpx add --secret-stdin --issuer <site>` and pastes the secret.
 - **Leave Google Authenticator:** in the app ⋮ → Transfer accounts → Export;
   screenshot each QR code; `otpx import shot1.png shot2.png --json`. The result
   warns when some transfer codes of the batch are missing.

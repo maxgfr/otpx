@@ -20,11 +20,14 @@ Export (`otpx export --format F --out FILE`; files are written 0600):
 | format | for |
 |---|---|
 | `uris` | any app: one `otpauth://` per line |
-| `google` | back to a phone: `otpx export --format google --qr` shows the transfer QR codes one by one in the terminal (Steam and non-30 s accounts cannot go) |
+| `google` | back to a phone: `otpx export --format google --qr` shows the transfer QR codes one by one in the terminal (Steam, 7-digit and non-30 s accounts cannot go) |
 | `aegis` | Aegis; `--encrypt` asks for a password (the only encrypted third-party format) |
 | `2fas`, `andotp`, `bitwarden`, `csv` | those apps |
 | `paper` | printable HTML: a QR code and the secret per account |
 | `otpx` | the encrypted vault itself |
+
+Tags and notes: `otpx`, `aegis` and `csv` keep both. `andotp` drops notes, `bitwarden`
+drops tags, `2fas`, `uris` and `google` drop both.
 
 Everything except `otpx` and `aegis --encrypt` holds secrets in clear: tell the
 user to delete the file after use. Prefer `--out` to `--stdout`.

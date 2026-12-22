@@ -44,7 +44,7 @@ Agent skill: `npx skills add maxgfr/otpx   # add -a <agent> to target one agent 
 
 ```bash
 otpx init                         # creates ~/.local/share/otpx/vault.otpx
-otpx add 'otpauth://totp/GitHub:me?secret=…&issuer=GitHub'
+otpx add -                        # then paste an otpauth:// link (kept out of the shell history)
 otpx add --screen                 # macOS: drag a rectangle around a QR code
 otpx ls                           # every account with its code
 otpx code aws --copy              # by issuer, account, any part, or id
