@@ -18,7 +18,7 @@ pub mod text;
 pub mod totpcli;
 pub mod twofas;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::Entry;
 use crate::{Error, Result};
@@ -99,10 +99,71 @@ pub struct Imported {
     pub entries: Vec<Entry>,
     /// Items that could not be read, with the reason.
     pub skipped: Vec<String>,
-    /// For Google transfer codes: `(batch index, batch size)` pairs seen, to tell the user
-    /// when some QR codes of a multi-code transfer are missing.
+    /// The QR codes of Google transfers that were read, to tell the user which ones of a
+    /// multi-code transfer are missing ([`missing_codes`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub batches: Vec<(i32, i32)>,
+    pub batches: Vec<Batch>,
+}
+
+/// One QR code of a Google transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Batch {
+    /// Id shared by the codes of a transfer.
+    pub id: i32,
+    /// Which code, from 0.
+    pub index: i32,
+    /// Codes in the transfer.
+    pub size: i32,
+}
+
+/// The QR codes of one Google transfer that were not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MissingCodes {
+    /// Their numbers, from 1.
+    pub codes: Vec<i32>,
+    /// Codes in the transfer.
+    pub of: i32,
+}
+
+impl std::fmt::Display for MissingCodes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let n: Vec<String> = self.codes.iter().map(i32::to_string).collect();
+        match n.split_last() {
+            Some((last, rest)) if !rest.is_empty() => {
+                write!(f, "QR codes {} and {last} of {}", rest.join(", "), self.of)
+            }
+            _ => write!(f, "QR code {} of {}", n.join(""), self.of),
+        }
+    }
+}
+
+/// Codes in a transfer, at most: Google makes a few, a huge number is hostile.
+pub(crate) const MAX_CODES: i32 = 100;
+
+/// What is missing from each transfer seen in `read`. Codes of two transfers do not complete
+/// each other.
+pub fn missing_codes(read: &[Batch]) -> Vec<MissingCodes> {
+    let mut transfers: Vec<(i32, i32)> = Vec::new();
+    for b in read {
+        if (1..=MAX_CODES).contains(&b.size) && !transfers.contains(&(b.id, b.size)) {
+            transfers.push((b.id, b.size));
+        }
+    }
+    transfers
+        .into_iter()
+        .map(|(id, size)| MissingCodes {
+            codes: (0..size)
+                .filter(|i| {
+                    !read
+                        .iter()
+                        .any(|b| (b.id, b.size, b.index) == (id, size, *i))
+                })
+                .map(|i| i + 1)
+                .collect(),
+            of: size,
+        })
+        .filter(|m| !m.codes.is_empty())
+        .collect()
 }
 
 impl Imported {
@@ -119,22 +180,6 @@ impl Imported {
             Ok(e) => self.entries.push(e),
             Err(err) => self.skipped.push(format!("{what}: {err}")),
         }
-    }
-
-    /// Batch indexes of a Google transfer that were not imported.
-    pub fn missing_batches(&self) -> Vec<i32> {
-        let Some(size) = self
-            .batches
-            .iter()
-            .map(|b| b.1)
-            .filter(|s| (1..=100).contains(s))
-            .max()
-        else {
-            return Vec::new();
-        };
-        (0..size)
-            .filter(|i| !self.batches.iter().any(|b| b.0 == *i))
-            .collect()
     }
 }
 
@@ -198,8 +243,28 @@ pub fn detect(bytes: &[u8]) -> Format {
     Format::Uris
 }
 
+/// How to open a backup.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options<'a> {
+    /// Opens encrypted backups.
+    pub password: Option<&'a str>,
+    /// Accept an age file that takes up to 1 GiB and a few seconds to try the password
+    /// ([`Error::Costly`] otherwise). Only when the user asks: the file sets that cost.
+    pub allow_costly: bool,
+}
+
 /// Reads accounts from `bytes`. `password` opens encrypted backups.
 pub fn import(bytes: &[u8], format: Format, password: Option<&str>) -> Result<Imported> {
+    let how = Options {
+        password,
+        ..Options::default()
+    };
+    import_with(bytes, format, how)
+}
+
+/// [`import`], with every option.
+pub fn import_with(bytes: &[u8], format: Format, how: Options) -> Result<Imported> {
+    let password = how.password;
     let format = if format == Format::Auto {
         detect(bytes)
     } else {
@@ -223,7 +288,7 @@ pub fn import(bytes: &[u8], format: Format, password: Option<&str>) -> Result<Im
         Format::TwoFas => twofas::import(as_text()?, password, Imported::new(format)),
         Format::AndOtp => andotp::import(bytes, password, Imported::new(format)),
         Format::Bitwarden => bitwarden::import(as_text()?, Imported::new(format)),
-        Format::TotpCli => totpcli::import(bytes, password, Imported::new(format)),
+        Format::TotpCli => totpcli::import(bytes, how, Imported::new(format)),
         Format::Csv => csv::import(as_text()?, Imported::new(format)),
         Format::Otpx => {
             let file = crate::vault::VaultFile::parse(as_text()?)?;
@@ -309,6 +374,19 @@ impl ExportFormat {
         ),
     ];
 
+    /// Whether the format has a place for tags, and for notes.
+    fn keeps(self) -> (bool, bool) {
+        match self {
+            ExportFormat::Aegis | ExportFormat::Csv => (true, true),
+            ExportFormat::AndOtp => (true, false),
+            ExportFormat::Bitwarden => (false, true),
+            ExportFormat::Uris
+            | ExportFormat::Google
+            | ExportFormat::TwoFas
+            | ExportFormat::Paper => (false, false),
+        }
+    }
+
     /// Usual file extension.
     pub fn extension(self) -> &'static str {
         match self {
@@ -319,6 +397,60 @@ impl ExportFormat {
             ExportFormat::Paper => "html",
         }
     }
+}
+
+/// What an export leaves out because the format has no place for it.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Dropped {
+    /// Accounts that lose their tags: `label [tag, tag]`.
+    pub tags: Vec<String>,
+    /// Accounts that lose their note, by label.
+    pub notes: Vec<String>,
+}
+
+impl Dropped {
+    /// Whether the export keeps everything.
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty() && self.notes.is_empty()
+    }
+}
+
+impl std::fmt::Display for Dropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut parts = Vec::new();
+        if !self.tags.is_empty() {
+            parts.push(format!("tags of {}", self.tags.join(", ")));
+        }
+        if !self.notes.is_empty() {
+            parts.push(format!("notes of {}", self.notes.join(", ")));
+        }
+        f.write_str(&parts.join("; "))
+    }
+}
+
+/// The tags and notes of `entries` that an export in `format` drops. Accounts the export leaves
+/// out altogether are not listed ([`google::not_exportable`]).
+pub fn dropped(entries: &[Entry], format: ExportFormat) -> Dropped {
+    let (tags, notes) = format.keeps();
+    let written = || {
+        entries
+            .iter()
+            .filter(|e| format != ExportFormat::Google || google::exportable(e))
+    };
+    let mut d = Dropped::default();
+    if !tags {
+        d.tags = written()
+            .filter(|e| !e.tags.is_empty())
+            .map(|e| format!("{} [{}]", e.label(), e.tags.join(", ")))
+            .collect();
+    }
+    if !notes {
+        d.notes = written()
+            .filter(|e| !e.note.is_empty())
+            .map(Entry::label)
+            .collect();
+    }
+    d
 }
 
 /// Writes `entries` in `format`. `password` encrypts formats that support it (Aegis).

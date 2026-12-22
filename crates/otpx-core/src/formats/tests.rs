@@ -108,9 +108,15 @@ fn google_transfer_round_trip_and_batches() {
     );
     let all = import(uris.join("\n").as_bytes(), Format::Auto, None).unwrap();
     assert_eq!(all.entries.len(), many.len() - 2);
-    assert!(all.missing_batches().is_empty());
+    assert!(missing_codes(&all.batches).is_empty());
     let half = import(uris[1].as_bytes(), Format::Auto, None).unwrap();
-    assert_eq!(half.missing_batches(), vec![0]);
+    assert_eq!(
+        missing_codes(&half.batches),
+        [MissingCodes {
+            codes: vec![1],
+            of: 2
+        }]
+    );
     let hotp = all.entries.iter().find(|e| e.kind == Kind::Hotp).unwrap();
     assert_eq!(
         (hotp.counter, hotp.digits, hotp.algorithm),
@@ -391,7 +397,7 @@ fn hostile_google_batch_size_is_ignored() {
     let uri = "otpauth-migration://offline?data=CiIKFDEyMzQ1Njc4OTAxMjM0NTY3ODkwEgFhGgFiIAEoATACEAEY/////wcoAQ==";
     let got = import(uri.as_bytes(), Format::Auto, None).unwrap();
     assert_eq!(got.entries.len(), 1);
-    assert!(got.missing_batches().is_empty());
+    assert!(missing_codes(&got.batches).is_empty());
 }
 
 #[test]
@@ -466,6 +472,48 @@ fn password_manager_rows_without_a_code_are_counted_once() {
     assert_eq!(got.entries.len(), 1);
     assert_eq!(got.entries[0].account, "bob");
     assert_eq!(got.skipped, ["2 row(s) without a one-time password"]);
+}
+
+/// `plain` in an age file for the passphrase "cli pw".
+fn age_encrypt(plain: &[u8], factor: u8) -> Vec<u8> {
+    use std::io::Write;
+    let mut r = age::scrypt::Recipient::new(age::secrecy::SecretString::from("cli pw".to_owned()));
+    r.set_work_factor(factor);
+    let e = age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient)).unwrap();
+    let mut out = Vec::new();
+    let mut w = e.wrap_output(&mut out).unwrap();
+    w.write_all(plain).unwrap();
+    w.finish().unwrap();
+    out
+}
+
+#[test]
+fn a_costly_age_file_says_so_and_opens_on_request() {
+    let json = r#"[{"name":"work","accounts":[{"name":"github","token":"JBSWY3DPEHPK3PXP"}]}]"#;
+    let costly = age_encrypt(json.as_bytes(), 19);
+    let err = import(&costly, Format::Auto, Some("cli pw"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("work factor 19"), "{err}");
+    let ask = |bytes: &[u8], password| {
+        let how = Options {
+            password: Some(password),
+            allow_costly: true,
+        };
+        import_with(bytes, Format::Auto, how)
+    };
+    assert_eq!(ask(&costly, "cli pw").unwrap().entries.len(), 1);
+    assert!(matches!(ask(&costly, "wrong"), Err(Error::Decrypt)));
+    // The usual cost still says when the password is wrong, or missing.
+    let usual = age_encrypt(json.as_bytes(), 15);
+    assert!(matches!(
+        import(&usual, Format::Auto, Some("wrong")),
+        Err(Error::Decrypt)
+    ));
+    assert!(matches!(
+        import(&usual, Format::Auto, None),
+        Err(Error::NeedsPassword(_))
+    ));
 }
 
 #[test]

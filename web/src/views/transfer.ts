@@ -4,16 +4,19 @@ import { h, icon, mount, rich, svgUrl } from '../dom';
 import { t } from '../i18n';
 import { app } from '../state';
 import { button, bytesOf, download, field, input, notice, pageHead, select } from '../ui';
-import { core, type ImportResult, message } from '../wasm';
-import { report } from './add';
+import { type Batch, core, type ImportResult, type MissingCodes, message } from '../wasm';
+import { report, stillMissing } from './add';
 
 export function transfer(main: HTMLElement): void {
   const v = app.vault;
   if (!v) return;
   const importStatus = h('div', { class: 'form-status', 'aria-live': 'polite' });
   const picker = h('input', { type: 'file', multiple: true, class: 'file-input' });
+  const seen: Batch[] = [];
   const importFiles = async (files: File[], password?: string) => {
     const results: HTMLElement[] = [];
+    // Known once every file is read: a transfer is often one screenshot per code.
+    let missing: MissingCodes[] = [];
     let changed = false;
     for (const f of files) {
       try {
@@ -21,7 +24,8 @@ export function transfer(main: HTMLElement): void {
           v.importBytes(await bytesOf(f), 'auto', password, Date.now(), app.device.id),
         ) as ImportResult;
         changed ||= r.added > 0;
-        results.push(h('p', { class: 'file-name' }, f.name), report(r));
+        if (r.batches.length) missing = stillMissing(seen, r);
+        results.push(h('p', { class: 'file-name' }, f.name), report({ ...r, missing: [] }));
       } catch (e) {
         const m = message(e);
         if (m.startsWith('needs-password:')) {
@@ -51,6 +55,8 @@ export function transfer(main: HTMLElement): void {
       }
     }
     if (changed) await app.save();
+    for (const m of missing)
+      results.push(notice(t('add.missing', { list: m.codes.join(', '), n: m.of }), 'warn'));
     mount(importStatus, ...results);
   };
   picker.addEventListener('change', () => void importFiles([...(picker.files ?? [])]));
@@ -62,30 +68,48 @@ export function transfer(main: HTMLElement): void {
   );
   const pw = input({ type: 'password', autocomplete: 'new-password' });
   const exportStatus = h('div', { class: 'form-status', 'aria-live': 'polite' });
+  /** What `format` has no place for, as notices. */
+  const drops = (format: string): HTMLElement[] => {
+    const d = JSON.parse(v.dropped(format, '')) as { tags: string[]; notes: string[] };
+    return [
+      d.tags.length ? notice(t('transfer.drops.tags', { list: d.tags.join(', ') }), 'warn') : null,
+      d.notes.length ? notice(t('transfer.drops.notes', { list: d.notes.join(', ') }), 'warn') : null,
+    ].filter((n) => n !== null);
+  };
+  const write = () => {
+    try {
+      const name = fmt.value;
+      const body = v.export(name, '', name === 'aegis' && pw.value ? pw.value : undefined, Date.now());
+      const ext: Record<string, string> = {
+        uris: 'txt',
+        google: 'txt',
+        aegis: 'json',
+        '2fas': '2fas',
+        andotp: 'json',
+        bitwarden: 'json',
+        csv: 'csv',
+        paper: 'html',
+      };
+      download(`otpx-${name}.${ext[name] ?? 'txt'}`, body, name === 'paper' ? 'text/html' : 'text/plain');
+      mount(exportStatus);
+    } catch (err) {
+      mount(exportStatus, notice(message(err), 'error'));
+    }
+  };
+  fmt.addEventListener('change', () => mount(exportStatus));
   const exportForm = h(
     'form',
     {
       class: 'form',
       onsubmit: ((e: Event) => {
         e.preventDefault();
-        try {
-          const name = fmt.value;
-          const body = v.export(name, '', name === 'aegis' && pw.value ? pw.value : undefined, Date.now());
-          const ext: Record<string, string> = {
-            uris: 'txt',
-            google: 'txt',
-            aegis: 'json',
-            '2fas': '2fas',
-            andotp: 'json',
-            bitwarden: 'json',
-            csv: 'csv',
-            paper: 'html',
-          };
-          download(`otpx-${name}.${ext[name] ?? 'txt'}`, body, name === 'paper' ? 'text/html' : 'text/plain');
-          mount(exportStatus);
-        } catch (err) {
-          mount(exportStatus, notice(message(err), 'error'));
+        const lost = drops(fmt.value);
+        if (!lost.length) {
+          write();
+          return;
         }
+        const anyway = button(t('transfer.drops.anyway'), write, { icon: 'download' });
+        mount(exportStatus, ...lost, h('div', { class: 'actions' }, anyway));
       }) as EventListener,
     },
     field(t('transfer.export.format'), fmt),
@@ -131,6 +155,7 @@ export function transfer(main: HTMLElement): void {
               )
             : button(t('close'), () => mount(phone), {}),
         ),
+        ...drops('google'),
         g.left_out.length
           ? notice(t('transfer.phone.leftout', { list: g.left_out.join(', ') }), 'warn')
           : null,

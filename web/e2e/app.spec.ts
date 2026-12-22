@@ -281,3 +281,73 @@ test('two tabs keep the changes of both, and forgetting the vault leaves other a
   });
   expect(left).toEqual(['kept', 'kept', 'kept']);
 });
+
+// One Google transfer in three QR codes, an account in each (made-up secrets).
+const TRANSFER = [
+  'otpauth-migration://offline?data=ChwKCgEBAQEBAQEBAQESAm1lGgRTdmMxIAEoATACEAEYAyAAKJIh',
+  'otpauth-migration://offline?data=ChwKCgICAgICAgICAgISAm1lGgRTdmMyIAEoATACEAEYAyABKJIh',
+  'otpauth-migration://offline?data=ChwKCgMDAwMDAwMDAwMSAm1lGgRTdmMzIAEoATACEAEYAyACKJIh',
+];
+
+test('a Google transfer read in parts says which codes are missing', async ({ page }) => {
+  await createVault(page);
+  await page.goto('/#/add');
+  await page.getByRole('tab', { name: 'Paste' }).click();
+  const add = async (code: number) => {
+    await page.getByLabel('Links').fill(TRANSFER[code - 1] ?? '');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+  };
+  await add(2);
+  await expect(page.getByText('code 1, 3 of 3 not read yet')).toBeVisible();
+  // The codes read before count.
+  await add(1);
+  await expect(page.getByText('code 3 of 3 not read yet')).toBeVisible();
+  await add(3);
+  await expect(page.getByText('Added 1 account.', { exact: true })).toBeVisible();
+  await expect(page.getByText('not read yet')).toHaveCount(0);
+
+  // One file per code: said once, after the last file.
+  await page.goto('/#/transfer');
+  const file = (code: number) => ({
+    name: `code${code}.txt`,
+    mimeType: 'text/plain',
+    buffer: Buffer.from(TRANSFER[code - 1] ?? ''),
+  });
+  await page.locator('input[type=file]').setInputFiles([file(1), file(3)]);
+  await expect(page.getByText('code 2 of 3 not read yet')).toHaveCount(1);
+});
+
+test('an export names the tags and notes it drops before the download', async ({ page }) => {
+  await createVault(page);
+  await page.goto('/#/add');
+  await page.getByRole('tab', { name: 'Paste' }).click();
+  await page.getByLabel('Links').fill([GH, AWS].join('\n'));
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.goto('/#/');
+  await page.getByRole('link', { name: 'Open GitHub (me@example.com)' }).click();
+  await page.getByRole('link', { name: 'Edit' }).click();
+  await page.getByLabel('Note').fill('work org');
+  await page.getByLabel('Tags').fill('work, dev');
+  await page.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('work org')).toBeVisible();
+
+  await page.goto('/#/transfer');
+  let downloads = 0;
+  page.on('download', () => {
+    downloads += 1;
+  });
+  await page.getByLabel('Format').selectOption('2fas');
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+  await expect(page.getByText('no place for tags')).toContainText('GitHub (me@example.com) [work, dev]');
+  await expect(page.getByText('no place for notes')).toContainText('GitHub (me@example.com)');
+  expect(downloads).toBe(0);
+  const saved = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download anyway' }).click();
+  expect((await saved).suggestedFilename()).toBe('otpx-2fas.2fas');
+  // Aegis keeps both: nothing to confirm.
+  await page.getByLabel('Format').selectOption('aegis');
+  await expect(page.getByText('no place for')).toHaveCount(0);
+  const kept = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+  await kept;
+});

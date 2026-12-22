@@ -133,7 +133,7 @@ targets before anything is applied, never replace an existing remote of the same
 refused when the remote holds another vault than the device's.
 
 **Untrusted input.** Imported backups and vault files are attacker-controlled: scrypt (Aegis
-≤ 2^18, totp-cli's age ≤ 2^18), PBKDF2 (≤ 1 M iterations), image size (≤ 8192 px, 256 MiB),
+≤ 2^18, totp-cli's age ≤ 2^18, or ≤ 2^20, 1 GiB, with `otpx import --allow-costly`), PBKDF2 (≤ 1 M iterations), image size (≤ 8192 px, 256 MiB),
 Google transfer batches (≤ 100 codes) and the password slots tried per unlock are bounded. Vault
 files carry no Argon2id costs (see above).
 

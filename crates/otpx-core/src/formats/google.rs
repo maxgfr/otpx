@@ -104,14 +104,15 @@ pub fn to_entry(p: &OtpParameters) -> Result<Entry> {
 /// Accounts per QR code: small enough for a phone camera to read easily.
 pub const PER_CODE: usize = 8;
 
+/// Whether Google Authenticator has the fields for this account.
+pub(super) fn exportable(e: &Entry) -> bool {
+    e.kind != Kind::Steam && (e.kind == Kind::Hotp || e.period == 30) && matches!(e.digits, 6 | 8)
+}
+
 /// Transfer URIs for `entries`, [`PER_CODE`] per QR code. Steam accounts and periods other
 /// than 30 s cannot travel this way: Google Authenticator has no field for them.
 pub fn export(entries: &[Entry]) -> Result<Vec<String>> {
-    let usable: Vec<&Entry> = entries
-        .iter()
-        .filter(|e| e.kind != Kind::Steam && (e.kind == Kind::Hotp || e.period == 30))
-        .filter(|e| matches!(e.digits, 6 | 8))
-        .collect();
+    let usable: Vec<&Entry> = entries.iter().filter(|e| exportable(e)).collect();
     let chunks: Vec<&[&Entry]> = usable.chunks(PER_CODE).collect();
     let size = i32::try_from(chunks.len()).unwrap_or(i32::MAX);
     let mut id_bytes = [0u8; 4];
@@ -155,11 +156,7 @@ pub fn export(entries: &[Entry]) -> Result<Vec<String>> {
 pub fn not_exportable(entries: &[Entry]) -> Vec<String> {
     entries
         .iter()
-        .filter(|e| {
-            e.kind == Kind::Steam
-                || (e.kind == Kind::Totp && e.period != 30)
-                || !matches!(e.digits, 6 | 8)
-        })
+        .filter(|e| !exportable(e))
         .map(Entry::label)
         .collect()
 }

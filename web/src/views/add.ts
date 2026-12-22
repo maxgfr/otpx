@@ -5,7 +5,7 @@ import { h, icon, mount } from '../dom';
 import { t, tn } from '../i18n';
 import { app } from '../state';
 import { button, bytesOf, field, input, notice, pageHead, select, toast } from '../ui';
-import { core, type ImportResult, message } from '../wasm';
+import { type Batch, core, type ImportResult, type MissingCodes, message } from '../wasm';
 
 type Tab = 'scan' | 'image' | 'paste' | 'manual';
 
@@ -13,12 +13,18 @@ type Tab = 'scan' | 'image' | 'paste' | 'manual';
 export function report(r: ImportResult): HTMLElement {
   const parts = [tn('add.done', r.added)];
   if (r.duplicates) parts.push(t('add.duplicates', { n: r.duplicates }));
-  if (r.missing.length) parts.push(t('add.missing', { list: r.missing.map((i) => i + 1).join(', ') }));
+  for (const m of r.missing) parts.push(t('add.missing', { list: m.codes.join(', '), n: m.of }));
   if (r.skipped.length) parts.push(t('add.skipped', { list: r.skipped.join('; ') }));
   return notice(
     parts.join(' '),
     r.added || r.duplicates ? (r.missing.length || r.skipped.length ? 'warn' : 'proof') : 'error',
   );
+}
+
+/** What is still missing once `r` joins the transfer codes already read into `seen`. */
+export function stillMissing(seen: Batch[], r: ImportResult): MissingCodes[] {
+  seen.push(...r.batches);
+  return JSON.parse(core.missingCodes(JSON.stringify(seen))) as MissingCodes[];
 }
 
 export function add(main: HTMLElement, initial: Tab = 'scan'): () => void {
@@ -37,9 +43,11 @@ export function add(main: HTMLElement, initial: Tab = 'scan'): () => void {
     ['manual', t('add.manual'), 'edit'],
   ];
   const bar = h('div', { class: 'tabs', role: 'tablist', 'aria-label': t('add.title') });
+  // A transfer is read one code at a time: with the camera, or image after image.
+  const seen: Batch[] = [];
   const added = async (r: ImportResult) => {
     if (r.added) await app.save();
-    mount(status, report(r));
+    mount(status, report({ ...r, missing: r.batches.length ? stillMissing(seen, r) : [] }));
   };
   const addText = async (text: string) => {
     const v = app.vault;

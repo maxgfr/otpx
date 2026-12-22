@@ -91,11 +91,14 @@ pub fn import(text: &str, mut out: Imported) -> Imported {
         if u.to_ascii_lowercase().starts_with("otpauth-migration://") {
             match super::google::decode(u) {
                 Ok(payload) => {
-                    // A transfer never has more than a few dozen codes; a huge size is hostile.
-                    if (1..=100).contains(&payload.batch_size)
+                    if (1..=super::MAX_CODES).contains(&payload.batch_size)
                         && (0..payload.batch_size).contains(&payload.batch_index)
                     {
-                        out.batches.push((payload.batch_index, payload.batch_size));
+                        out.batches.push(super::Batch {
+                            id: payload.batch_id,
+                            index: payload.batch_index,
+                            size: payload.batch_size,
+                        });
                     }
                     for p in payload.otp_parameters {
                         let what = if p.issuer.is_empty() {

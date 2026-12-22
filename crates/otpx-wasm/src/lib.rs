@@ -98,6 +98,14 @@ pub fn open_link(link: &str, passphrase: Option<String>, now: f64) -> Result<Str
     .to_string())
 }
 
+/// The QR codes missing from the Google transfers of `batches` (those of several imports, as a
+/// JSON array): `[{codes: [numbers from 1], of}]`.
+#[wasm_bindgen(js_name = missingCodes)]
+pub fn missing_codes(batches: &str) -> Result<String, JsError> {
+    let read: Vec<formats::Batch> = serde_json::from_str(batches).map_err(err)?;
+    Ok(json!(formats::missing_codes(&read)).to_string())
+}
+
 /// Every export format: `[[name, description], …]`.
 #[wasm_bindgen(js_name = exportFormats)]
 pub fn export_formats() -> String {
@@ -340,7 +348,8 @@ impl Vault {
         Ok(e.secret_b32())
     }
 
-    /// Imports a file of any supported format: `{format, added, duplicates, skipped, missing}`.
+    /// Imports a file of any supported format: `{format, added, duplicates, skipped, batches,
+    /// missing}` (see [`missing_codes`] for the last two).
     /// Errors starting with `needs-password:` ask for the backup's password.
     #[wasm_bindgen(js_name = importBytes)]
     pub fn import_bytes(
@@ -354,6 +363,13 @@ impl Vault {
         let f = Format::parse(format).unwrap_or(Format::Auto);
         let got = formats::import(bytes, f, password.as_deref()).map_err(|e| match e {
             otpx_core::Error::NeedsPassword(w) => err(format!("needs-password:{w}")),
+            otpx_core::Error::Costly { factor, .. }
+                if factor <= formats::totpcli::MAX_FACTOR_COSTLY =>
+            {
+                err(format!(
+                    "{e}; the command line can open it: `otpx import --allow-costly FILE`"
+                ))
+            }
             e => err(e),
         })?;
         self.absorb_import(got, now, device)
@@ -365,7 +381,7 @@ impl Vault {
         now: f64,
         device: &str,
     ) -> Result<String, JsError> {
-        let missing = got.missing_batches();
+        let missing = formats::missing_codes(&got.batches);
         let (mut added, mut dup) = (0, 0);
         for e in got.entries {
             if self
@@ -379,7 +395,7 @@ impl Vault {
                 dup += 1;
             }
         }
-        Ok(json!({ "format": got.format, "added": added, "duplicates": dup, "skipped": got.skipped, "missing": missing }).to_string())
+        Ok(json!({ "format": got.format, "added": added, "duplicates": dup, "skipped": got.skipped, "batches": got.batches, "missing": missing }).to_string())
     }
 
     /// Exports accounts (`ids` JSON array, empty for all) in `format`; `password` encrypts Aegis.
@@ -400,6 +416,13 @@ impl Vault {
             return formats::paper::export(&picked, None, ms(now)).map_err(err);
         }
         formats::export(&picked, f, password.as_deref(), ms(now)).map_err(err)
+    }
+
+    /// What an export would leave out: `{tags: ["label [tag, …]"], notes: [label]}`.
+    pub fn dropped(&self, format: &str, ids: &str) -> Result<String, JsError> {
+        let f =
+            ExportFormat::parse(format).ok_or_else(|| err(format!("unknown format {format}")))?;
+        Ok(json!(formats::dropped(&self.pick(ids)?, f)).to_string())
     }
 
     /// Google Authenticator transfer URIs (one per QR code) and the labels left out.

@@ -142,7 +142,8 @@ const en = {
   'add.done.other': 'Added {n} accounts.',
   'add.duplicates': '{n} already in the vault.',
   'add.skipped': 'Skipped: {list}',
-  'add.missing': 'Transfer codes still to scan: {list}.',
+  'add.missing':
+    'Incomplete transfer: code {list} of {n} not read yet, so the accounts in there are missing.',
   'add.none': 'No account found in that.',
   'transfer.title': 'Import & export',
   'transfer.import': 'Import',
@@ -159,6 +160,9 @@ const en = {
   'transfer.export.format': 'Format',
   'transfer.export.password': 'Password (Aegis only, optional)',
   'transfer.export.submit': 'Download',
+  'transfer.drops.tags': 'This format has no place for tags. They stay in otpx only: {list}',
+  'transfer.drops.notes': 'This format has no place for notes. They stay in otpx only: {list}',
+  'transfer.drops.anyway': 'Download anyway',
   'transfer.phone': 'Move to a phone',
   'transfer.phone.lead':
     "Show Google Authenticator transfer codes and scan them in Google Authenticator, Aegis, 2FAS or Microsoft Authenticator's import.",
@@ -452,7 +456,8 @@ const de: Record<Key, string> = {
   'add.done.other': '{n} Konten hinzugefügt.',
   'add.duplicates': '{n} bereits im Tresor.',
   'add.skipped': 'Übersprungen: {list}',
-  'add.missing': 'Noch zu scannende Übertragungscodes: {list}.',
+  'add.missing':
+    'Unvollständige Übertragung: Code {list} von {n} noch nicht gelesen, die Konten darin fehlen.',
   'add.none': 'Darin wurde kein Konto gefunden.',
   'transfer.title': 'Import & Export',
   'transfer.import': 'Importieren',
@@ -469,6 +474,9 @@ const de: Record<Key, string> = {
   'transfer.export.format': 'Format',
   'transfer.export.password': 'Passwort (nur Aegis, optional)',
   'transfer.export.submit': 'Herunterladen',
+  'transfer.drops.tags': 'Dieses Format hat keinen Platz für Schlagwörter. Sie bleiben nur in otpx: {list}',
+  'transfer.drops.notes': 'Dieses Format hat keinen Platz für Notizen. Sie bleiben nur in otpx: {list}',
+  'transfer.drops.anyway': 'Trotzdem herunterladen',
   'transfer.phone': 'Auf ein Telefon übertragen',
   'transfer.phone.lead':
     'Zeigt Google-Authenticator-Übertragungscodes zum Scannen in Google Authenticator, Aegis, 2FAS oder im Import von Microsoft Authenticator.',

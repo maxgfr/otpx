@@ -128,6 +128,7 @@ fn prompt_line(label: &str) -> anyhow::Result<String> {
 pub fn add(a: AddArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let mut entries: Vec<Entry> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
+    let mut missing = Vec::new();
     if let Some(u) = &a.uri {
         texts.push(if u == "-" {
             read_secret("", true)?.to_string()
@@ -156,6 +157,7 @@ pub fn add(a: AddArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         for s in &got.skipped {
             ctx.ui.warn(&format!("skipped {s}"));
         }
+        missing = otpx_core::formats::missing_codes(&got.batches);
         entries = got.entries;
         if entries.is_empty() {
             return Err(fail(exit::USAGE, "no otpauth:// account in what was given"));
@@ -230,6 +232,7 @@ pub fn add(a: AddArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     if added > 0 {
         session::save(ctx, &mut s)?;
     }
+    super::io::warn_missing(ctx, &missing);
     Ok(ExitCode::SUCCESS)
 }
 

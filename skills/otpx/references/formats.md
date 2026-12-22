@@ -10,10 +10,12 @@ Import (`otpx import <files…> [--format F] [--dry-run]`, detection is automati
 | 2FAS | `.2fas`, plain or encrypted |
 | andOTP | `.json` or `.json.aes` |
 | Bitwarden | unencrypted JSON export (items with a TOTP) |
-| totp-cli | `~/.config/totp-cli/credentials` (asks for its password) |
+| totp-cli | `~/.config/totp-cli/credentials` (asks for its password; `--allow-costly` when it says the file is too costly and the user trusts it) |
 | any | text with `otpauth://` links, CSV with a header, QR code images, another otpx vault |
 
-Duplicates (same secret and parameters) are skipped.
+Duplicates (same secret and parameters) are skipped. A Google transfer read in part is imported
+with a warning naming the missing QR codes (`missing` in the `imported` event: `[{"codes":[2],"of":3}]`):
+ask the user for those screenshots and import them too.
 
 Export (`otpx export --format F --out FILE`; files are written 0600):
 
@@ -27,7 +29,8 @@ Export (`otpx export --format F --out FILE`; files are written 0600):
 | `otpx` | the encrypted vault itself |
 
 Tags and notes: `otpx`, `aegis` and `csv` keep both. `andotp` drops notes, `bitwarden`
-drops tags, `2fas`, `uris` and `google` drop both.
+drops tags, `2fas`, `uris`, `google` and `paper` drop both. The export warns first and names the
+accounts concerned: pass that on to the user.
 
 Everything except `otpx` and `aegis --encrypt` holds secrets in clear: tell the
 user to delete the file after use. Prefer `--out` to `--stdout`.

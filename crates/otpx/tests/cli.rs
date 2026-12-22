@@ -799,6 +799,168 @@ fn google_export_counts_what_it_wrote() {
     assert_eq!(events.last().unwrap()["count"], 1);
 }
 
+#[test]
+fn an_export_names_the_tags_and_notes_it_drops_before_writing() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH, "--tag", "work", "--note", "ask the admin"]);
+    d.ok(&["add", AWS, "--tag", "ops"]);
+    d.ok(&["add", MAIL]);
+    let export = |fmt: &str, dir: &str| {
+        let p = t.path().join(dir).join(fmt);
+        let out = d.run(&["export", "-f", fmt, "-o", p.to_str().unwrap()]);
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    for (fmt, tags, notes) in [
+        ("uris", true, true),
+        ("google", true, true),
+        ("2fas", true, true),
+        ("paper", true, true),
+        ("andotp", false, true),
+        ("bitwarden", true, false),
+        ("aegis", false, false),
+        ("csv", false, false),
+        ("otpx", false, false),
+    ] {
+        let err = export(fmt, "");
+        assert_eq!(
+            err.contains("tags of AWS (root) [ops], GitHub (me) [work]"),
+            tags,
+            "{fmt}: {err}"
+        );
+        assert_eq!(err.contains("notes of GitHub (me)"), notes, "{fmt}: {err}");
+        assert!(
+            !err.contains("ask the admin") && !err.contains("Mail"),
+            "{err}"
+        );
+    }
+    // Said before writing: also when the write then fails.
+    assert!(export("uris", "missing").contains("tags of AWS"));
+    // An account without tags or notes loses nothing.
+    let p = t.path().join("mail");
+    let out = d.run(&["export", "-f", "uris", "-o", p.to_str().unwrap(), "mail"]);
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("warning"));
+}
+
+#[test]
+fn missing_google_transfer_codes_are_reported_by_number() {
+    let t = tempfile::tempdir().unwrap();
+    let a = Device::new(t.path(), "a");
+    a.init();
+    let accounts: String = (0..20u8)
+        .map(|i| {
+            let secret = otpx_core::b32::encode(&[i; 10]);
+            format!("otpauth://totp/Svc{i:02}:me?secret={secret}\n")
+        })
+        .collect();
+    assert!(a.stdin(&["import", "-"], &accounts).status.success());
+    let transfer = || -> Vec<String> {
+        a.ok(&["export", "-f", "google", "--stdout"])
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let (one, two) = (transfer(), transfer());
+    assert_eq!(one.len(), 3);
+    let b = Device::new(t.path(), "b");
+    b.init();
+    let import = |args: &[&str], text: &str| {
+        let out = b.stdin(args, text);
+        assert!(out.status.success());
+        let events: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (events, String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let missing = |events: &[Value], name: &str| {
+        events
+            .iter()
+            .find(|e| e["event"] == name)
+            .map(|e| e["missing"].clone())
+            .unwrap()
+    };
+    let (events, err) = import(&["--json", "import", "-"], &one[1]);
+    assert!(err.contains("QR codes 1 and 3 of 3"), "{err}");
+    assert_eq!(
+        missing(&events, "imported"),
+        serde_json::json!([{ "codes": [1, 3], "of": 3 }])
+    );
+    // Codes of two transfers do not complete each other.
+    let mixed = format!("{}\n{}\n{}\n", one[0], two[1], two[2]);
+    let (events, err) = import(&["--json", "import", "-", "--dry-run"], &mixed);
+    assert!(err.contains("QR codes 2 and 3 of 3"), "{err}");
+    assert!(err.contains("QR code 1 of 3"), "{err}");
+    assert_eq!(events.iter().filter(|e| e["event"] == "warning").count(), 2);
+    let (events, err) = import(&["--json", "import", "-"], &one.join("\n"));
+    assert!(!err.contains("QR code"), "{err}");
+    assert_eq!(missing(&events, "imported"), serde_json::json!([]));
+    // `otpx add` takes transfer links too.
+    let c = Device::new(t.path(), "c");
+    c.init();
+    let out = c.stdin(&["add", "-"], &one[2]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("QR codes 1 and 2 of 3"), "{err}");
+}
+
+/// An age file asking for scrypt work factor `factor` (its content is noise).
+fn age_file(factor: u8) -> Vec<u8> {
+    let mut f = format!(
+        "age-encryption.org/v1\n-> scrypt {} {factor}\n{}\n--- {}\n",
+        "A".repeat(22),
+        "A".repeat(43),
+        "A".repeat(43),
+    )
+    .into_bytes();
+    f.extend_from_slice(&[7; 64]);
+    f
+}
+
+#[test]
+fn a_costly_age_file_is_not_called_a_wrong_password() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    let file = |factor: u8| {
+        let p = t.path().join(format!("f{factor}.age"));
+        std::fs::write(&p, age_file(factor)).unwrap();
+        p.to_str().unwrap().to_owned()
+    };
+    let import = |args: &[&str]| {
+        let out = d.stdin(args, "any password\n");
+        (
+            code(&out),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (c, err) = import(&["import", "--password-stdin", &file(19)]);
+    assert_eq!(c, 2, "{err}");
+    assert!(
+        err.contains("work factor 19") && err.contains("512 MiB"),
+        "{err}"
+    );
+    assert!(err.contains("--allow-costly"), "{err}");
+    assert!(!err.contains("wrong password"), "{err}");
+    // Known before the password is asked for.
+    let (c, err) = import(&["import", &file(19)]);
+    assert_eq!(c, 2, "{err}");
+    // On request the password is tried; past the bound it never is.
+    let (c, err) = import(&["import", "--password-stdin", "--allow-costly", &file(19)]);
+    assert_eq!(c, 6, "{err}");
+    for factor in [21, 40, 63] {
+        let (c, err) = import(&[
+            "import",
+            "--password-stdin",
+            "--allow-costly",
+            &file(factor),
+        ]);
+        assert_eq!(c, 2, "{err}");
+        assert!(err.contains(&format!("work factor {factor}")), "{err}");
+        assert!(!err.contains("--allow-costly"), "{err}");
+    }
+}
+
 /// Needs an X server: `scripts/check.sh` runs the tests under xvfb on Linux.
 #[cfg(target_os = "linux")]
 #[test]

@@ -42,7 +42,21 @@ export interface ImportResult {
   added: number;
   duplicates: number;
   skipped: string[];
-  missing: number[];
+  /** QR codes of Google transfers read by this import. */
+  batches: Batch[];
+  missing: MissingCodes[];
+}
+
+export interface Batch {
+  id: number;
+  index: number;
+  size: number;
+}
+
+/** Codes of a Google transfer still to read, numbered from 1. */
+export interface MissingCodes {
+  codes: number[];
+  of: number;
 }
 
 export function accounts(v: Vault): Account[] {

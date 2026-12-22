@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use otpx_core::formats::{self, ExportFormat, Format};
+use otpx_core::formats::{self, Batch, ExportFormat, Format, MissingCodes, missing_codes};
 use otpx_core::model::Entry;
 use otpx_core::vault::{SlotKind, Unlocked, VaultFile};
 use serde_json::json;
@@ -38,6 +38,9 @@ pub struct ImportArgs {
     /// Read the backup's password from stdin
     #[arg(long)]
     password_stdin: bool,
+    /// Accept an age file (totp-cli) that takes up to 1 GiB of memory and a few seconds to open
+    #[arg(long)]
+    allow_costly: bool,
     /// Select a QR code on the screen (macOS)
     #[arg(long)]
     screen: bool,
@@ -77,7 +80,7 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         None
     };
     let mut found: Vec<Entry> = Vec::new();
-    let mut batches: Vec<(i32, i32)> = Vec::new();
+    let mut batches: Vec<Batch> = Vec::new();
     for (name, bytes, path) in &inputs {
         let fmt = if forced == Format::Auto {
             formats::detect(bytes)
@@ -93,12 +96,19 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             })?;
             formats::msauth::import_path(&p).map_err(core_failure)?
         } else {
-            match formats::import(bytes, fmt, password.as_deref().map(|s| s.as_str())) {
+            let open = |password: Option<&str>| {
+                let how = formats::Options {
+                    password,
+                    allow_costly: a.allow_costly,
+                };
+                formats::import_with(bytes, fmt, how)
+            };
+            match open(password.as_deref().map(|s| s.as_str())) {
                 Err(otpx_core::Error::NeedsPassword(what))
                     if password.is_none() && ui::interactive() =>
                 {
                     let pw = read_secret(&format!("Password of the {what} backup: "), false)?;
-                    let r = formats::import(bytes, fmt, Some(&pw));
+                    let r = open(Some(&pw));
                     password = Some(pw);
                     r
                 }
@@ -109,6 +119,15 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                     exit::AUTH,
                     format!("{name}: the {w} backup is encrypted: pass --password-stdin"),
                 ),
+                otpx_core::Error::Costly { factor, .. } => {
+                    let max = formats::totpcli::MAX_FACTOR_COSTLY;
+                    let advice = if factor <= max {
+                        format!("; if you trust this file, add --allow-costly (up to {max}, 1 GiB)")
+                    } else {
+                        "; otpx never goes that far: open it with age itself, `age -d FILE | otpx import -`".into()
+                    };
+                    fail(crate::code_of_core(&e), format!("{name}: {e}{advice}"))
+                }
                 e => fail(crate::code_of_core(&e), format!("{name}: {e}")),
             })?
         };
@@ -120,27 +139,16 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             got.entries.len(),
             got.format
         ));
-        batches.extend(got.batches.iter().copied());
+        batches.extend(got.batches);
         found.extend(got.entries);
     }
-    let check = formats::Imported {
-        batches,
-        ..Default::default()
-    };
-    let missing = check.missing_batches();
-    if !missing.is_empty() {
-        let list: Vec<String> = missing.iter().map(|i| (i + 1).to_string()).collect();
-        ctx.ui.warn(&format!(
-            "Google transfer: QR code(s) {} of {} not imported yet",
-            list.join(", "),
-            check.batches.iter().map(|b| b.1).max().unwrap_or(0)
-        ));
-    }
+    let missing = missing_codes(&batches);
     if a.dry_run {
         for e in &found {
             ctx.ui.emit("found", entry_json(e));
             ctx.ui.say(&format!("  {}", ui::clean(&e.label())));
         }
+        warn_missing(ctx, &missing);
         return Ok(ExitCode::SUCCESS);
     }
     let mut s = session::open(ctx)?;
@@ -162,8 +170,10 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     if added > 0 {
         session::save(ctx, &mut s)?;
     }
-    ctx.ui
-        .emit("imported", json!({ "added": added, "duplicates": dup }));
+    ctx.ui.emit(
+        "imported",
+        json!({ "added": added, "duplicates": dup, "missing": missing }),
+    );
     ctx.ui.say(&format!(
         "Imported {added} account(s){}.",
         if dup > 0 {
@@ -172,7 +182,17 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             String::new()
         }
     ));
+    warn_missing(ctx, &missing);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Says which QR codes of a Google transfer were not given: their accounts are not here.
+pub fn warn_missing(ctx: &Ctx, missing: &[MissingCodes]) {
+    for m in missing {
+        ctx.ui.warn(&format!(
+            "incomplete Google transfer: {m} not read. The accounts in there are missing: import what is left of the transfer too"
+        ));
+    }
 }
 
 /// `otpx export`.
@@ -225,6 +245,13 @@ pub fn export(a: ExportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     };
     entries.sort_by_key(|x| x.label().to_lowercase());
     let mut count = entries.len();
+    let dropped = formats::dropped(&entries, fmt);
+    if !dropped.is_empty() {
+        ctx.ui.warn(&format!(
+            "this format has no place for the {}: they stay in otpx only (aegis, csv and otpx keep tags and notes)",
+            ui::clean(&dropped.to_string())
+        ));
+    }
     if fmt == ExportFormat::Google {
         for l in formats::google::not_exportable(&entries) {
             ctx.ui.warn(&format!("{} cannot go to Google Authenticator (Steam, a period other than 30 s, or not 6 or 8 digits): left out", ui::clean(&l)));
@@ -237,7 +264,8 @@ pub fn export(a: ExportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             ExportFormat::Uris => entries.iter().map(otpx_core::uri::to_uri).collect(),
             _ => return Err(fail(exit::USAGE, "--qr works with --format google or uris")),
         };
-        return show_qr_sequence(ctx, &codes);
+        let warned = count < entries.len() || !dropped.is_empty();
+        return show_qr_sequence(ctx, &codes, warned);
     }
     let password = if a.encrypt {
         if fmt != ExportFormat::Aegis {
@@ -302,9 +330,14 @@ fn write_out(
     Ok(ExitCode::SUCCESS)
 }
 
-fn show_qr_sequence(ctx: &Ctx, codes: &[String]) -> anyhow::Result<ExitCode> {
+fn show_qr_sequence(ctx: &Ctx, codes: &[String], warned: bool) -> anyhow::Result<ExitCode> {
     if !ui::interactive() {
         return Err(fail(exit::USAGE, "--qr needs a terminal"));
+    }
+    if warned {
+        // The codes take the whole screen: let the warnings be read first.
+        eprintln!("Press Enter to show the QR codes.");
+        std::io::stdin().read_line(&mut String::new())?;
     }
     for (i, c) in codes.iter().enumerate() {
         print!("\x1b[2J\x1b[H");
