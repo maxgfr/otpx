@@ -223,3 +223,61 @@ test('a file remote opens an existing file as is, and leaves it alone once empti
   await expect(page.getByRole('alert').filter({ hasText: 'The file is empty' })).toHaveCount(0);
   expect(await read()).not.toBe('');
 });
+
+test('two tabs keep the changes of both, and forgetting the vault leaves other apps alone', async ({
+  page,
+  context,
+}) => {
+  await createVault(page);
+  // Another app of the same origin (maxgfr.github.io is shared).
+  await page.evaluate(async () => {
+    localStorage.setItem('other-app', 'kept');
+    const cache = await caches.open('other-app-v1');
+    await cache.put('/other', new Response('kept'));
+    await new Promise<void>((done, fail) => {
+      const open = indexedDB.open('other-app', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('kv').put('kept', 'k');
+      open.onsuccess = () => {
+        open.result.close();
+        done();
+      };
+      open.onerror = () => fail(open.error);
+    });
+  });
+
+  const second = await context.newPage();
+  await second.goto('/');
+  await second.getByLabel('Master password').fill(PW);
+  await second.getByRole('button', { name: 'Unlock' }).click();
+  await expect(second.getByRole('heading', { name: 'No account yet' })).toBeVisible();
+  const add = async (tab: Page, uri: string) => {
+    await tab.goto('/#/add');
+    await tab.getByRole('tab', { name: 'Paste' }).click();
+    await tab.getByLabel('Links').fill(uri);
+    await tab.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(tab.getByText('Added 1 account.')).toBeVisible();
+  };
+  await add(page, GH);
+  await add(second, AWS);
+  await second.goto('/#/');
+  await expect(second.getByRole('list', { name: 'Accounts' }).getByRole('listitem')).toHaveCount(2);
+
+  await second.goto('/#/settings');
+  await second.locator('details.danger-zone summary').click();
+  await second.locator('details.danger-zone button').click();
+  await expect(second.getByRole('link', { name: /Create a vault/ })).toBeVisible();
+  const left = await second.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((done, fail) => {
+      const open = indexedDB.open('other-app', 1);
+      open.onsuccess = () => done(open.result);
+      open.onerror = () => fail(open.error);
+    });
+    const row = await new Promise((done) => {
+      const get = db.transaction('kv').objectStore('kv').get('k');
+      get.onsuccess = () => done(get.result);
+    });
+    const hit = await (await caches.open('other-app-v1')).match('/other');
+    return [localStorage.getItem('other-app'), row, await hit?.text()];
+  });
+  expect(left).toEqual(['kept', 'kept', 'kept']);
+});

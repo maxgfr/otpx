@@ -1,0 +1,120 @@
+import { expect, test } from 'bun:test';
+import { App } from '../src/state';
+import { type Backing, memory } from '../src/store';
+import { core } from './core';
+
+const GH = 'otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP&issuer=GitHub';
+const AWS = 'otpauth://totp/AWS:root?secret=GEZDGNBVGY3TQOJQ&issuer=AWS';
+const BANK = 'otpauth://hotp/Bank:a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0&issuer=Bank';
+
+/** A tab of the same browser: its own state, the shared store. */
+async function tab(store: Backing, password = 'pw'): Promise<App> {
+  const a = new App();
+  await a.boot(store);
+  if (a.file) await a.opened(core.Vault.unlockPassword(a.file, password));
+  return a;
+}
+
+async function twoTabs(): Promise<{ store: Backing; a: App; b: App }> {
+  const store = memory();
+  const a = await tab(store);
+  await a.opened(core.Vault.create('pw', Date.now(), 'x'));
+  return { store, a, b: await tab(store) };
+}
+
+async function add(a: App, uri: string): Promise<void> {
+  a.vault?.addText(uri, Date.now(), a.device.id);
+  await a.save();
+}
+
+async function stored(store: Backing, password = 'pw'): Promise<string[]> {
+  const v = core.Vault.unlockPassword((await store.get<string>('vault')) ?? '', password);
+  return (JSON.parse(v.entries()) as { issuer: string }[]).map((e) => e.issuer).sort();
+}
+
+const github = (name: string) =>
+  ({ kind: 'github', name, repo: 'me/v', path: 'v', branch: '', token: 't', lastSync: 0 }) as const;
+
+test('two tabs keep what each other saved', async () => {
+  const { store, a, b } = await twoTabs();
+  await add(a, GH);
+  await add(b, AWS);
+  expect(await stored(store)).toEqual(['AWS', 'GitHub']);
+  await a.refresh();
+  expect(JSON.parse(a.vault?.entries() ?? '[]')).toHaveLength(2);
+  // A deletion in one tab is not undone by the other.
+  const gh = (JSON.parse(b.vault?.entries() ?? '[]') as { id: string; issuer: string }[]).find(
+    (e) => e.issuer === 'GitHub',
+  );
+  b.vault?.remove(gh?.id ?? '', Date.now(), b.device.id);
+  await b.save();
+  await a.save();
+  expect(await stored(store)).toEqual(['AWS']);
+});
+
+test('two tabs never use the same HOTP code', async () => {
+  const { a, b } = await twoTabs();
+  await add(a, BANK);
+  await b.refresh();
+  const id = (JSON.parse(a.vault?.entries() ?? '[]') as { id: string }[])[0]?.id ?? '';
+  const codes = [await a.useHotp(id), await b.useHotp(id), await a.useHotp(id)];
+  expect(codes).toEqual(['755224', '287082', '359152']);
+});
+
+test('a remote added in one tab survives a save in another, a removed one stays removed', async () => {
+  const { store, a, b } = await twoTabs();
+  a.remotes.push(github('one'));
+  await a.saveLocal();
+  await add(b, GH);
+  b.remotes.push(github('two'));
+  await b.saveLocal();
+  a.remotes = a.remotes.filter((r) => r.name !== 'one');
+  await a.saveLocal();
+  await b.saveLocal();
+  expect((await tab(store)).remotes.map((r) => r.name)).toEqual(['two']);
+});
+
+test('a password changed in one tab is not reverted by the other', async () => {
+  const { store, a, b } = await twoTabs();
+  await add(a, GH);
+  a.vault?.setPassword('new', Date.now(), a.device.id);
+  await a.save();
+  b.vault?.addText(AWS, Date.now(), b.device.id);
+  await b.save();
+  // The other tab asks for the current password, then both changes are there.
+  expect(b.rekey?.remote).toBe((await store.get<string>('vault')) ?? '');
+  await b.adoptRekeyed(core.Vault.unlockPassword(b.rekey?.remote ?? '', 'new'));
+  expect(b.rekey).toBeNull();
+  expect(await stored(store, 'new')).toEqual(['AWS', 'GitHub']);
+});
+
+test('a vault erased or replaced in one tab is not written back by the other', async () => {
+  const { store, a, b } = await twoTabs();
+  await a.forget();
+  await add(b, GH);
+  expect(await store.get('vault')).toBeUndefined();
+  expect([b.vault, b.file]).toEqual([null, null]);
+  const c = await tab(store);
+  await c.opened(core.Vault.create('pw', Date.now(), 'x'));
+  await add(c, AWS);
+  await b.refresh();
+  expect(b.file).toBe((await store.get<string>('vault')) ?? '');
+  // A tab still on the welcome page does not overwrite a vault created meanwhile.
+  const d = new App();
+  d.store = store;
+  await d.opened(core.Vault.create('other', Date.now(), 'x'));
+  expect(await stored(store)).toEqual(['AWS']);
+  expect(d.vault).toBeNull();
+});
+
+test('asking to write to an emptied file is not undone by what is stored', async () => {
+  const { store, a, b } = await twoTabs();
+  a.remotes.push({ ...github('one'), lastSync: 5 });
+  await a.saveLocal();
+  const [one] = a.remotes;
+  if (one) one.lastSync = 0;
+  await a.saveLocal();
+  expect(a.remotes.map((r) => r.lastSync)).toEqual([0]);
+  await b.saveLocal();
+  expect((await tab(store)).remotes.map((r) => r.lastSync)).toEqual([0]);
+});

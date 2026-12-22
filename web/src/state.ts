@@ -30,6 +30,17 @@ interface LocalData {
 
 type Listener = () => void;
 
+/** What the user set up in a remote, without what each sync records. */
+function setup(r: RemoteConfig): string {
+  return JSON.stringify({ ...r, lastSync: 0, seenKey: '' });
+}
+
+/** Runs `fn` alone among the tabs of this browser. */
+async function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = (navigator as Navigator & { locks?: LockManager }).locks;
+  return locks ? locks.request('otpx-vault', fn) : fn();
+}
+
 function guessDeviceName(): string {
   const ua = navigator.userAgent;
   const os = /iPhone/.test(ua)
@@ -77,6 +88,10 @@ export class App {
   recoveryPending = false;
   /** A remote holds the vault under a new key (password changed elsewhere): unlock it. */
   rekey: { name: string; remote: string; concurrent: boolean } | null = null;
+  /** The remotes as last read or written: tells what this tab changed from what another one did. */
+  private known = new Map<string, { setup: string; lastSync: number }>();
+  /** Writes under way: a locked vault is freed after them. */
+  private writes: Promise<unknown> = Promise.resolve();
   private syncAgain = false;
   private lastActivity = Date.now();
   lastError: string | null = null;
@@ -121,9 +136,13 @@ export class App {
     }
   }
 
+  /** Keeps a vault file brought from elsewhere, unless another tab stored one meanwhile. */
   async setFile(text: string): Promise<void> {
-    this.file = text;
-    await this.store.set('vault', text);
+    await exclusive(async () => {
+      const stored = (await this.store.get<string>('vault')) ?? null;
+      this.file = stored === this.file ? text : stored;
+      if (this.file === text) await this.store.set('vault', text);
+    });
     this.emit();
   }
 
@@ -140,53 +159,136 @@ export class App {
   /** The vault is open: load device-local data, adopt pending remotes, arm auto-lock. */
   async opened(vault: Vault): Promise<void> {
     this.vault = vault;
-    const sealed = await this.store.get<string>(`local:${vault.id()}`);
-    let local: LocalData = { remotes: [] };
-    if (sealed) {
-      try {
-        local = JSON.parse(vault.openLocal(sealed)) as LocalData;
-      } catch {
-        local = { remotes: [] };
-      }
-    }
-    this.remotes = local.remotes;
-    if (this.pending.length) {
-      for (const r of this.pending) {
-        this.remotes = this.remotes.filter((x) => x.name !== r.name);
-        this.remotes.push(r);
-      }
-      this.pending = [];
-      await this.saveLocal();
-    }
+    this.remotes = this.pending;
+    this.pending = [];
+    this.known.clear();
     await this.save(false);
     this.touch();
     this.emit();
-    if (this.allRemotes().length) void this.syncAll();
+    if (this.vault && this.allRemotes().length) void this.syncAll();
   }
 
+  /** Takes what another tab stored since this one last read or wrote (call it under
+   *  `exclusive`). False when `vault` must not be written: it was erased or replaced in another
+   *  tab, or re-keyed there (the current password is asked then). */
+  private async mergeStored(vault: Vault): Promise<boolean> {
+    const stored = (await this.store.get<string>('vault')) ?? null;
+    if (stored === this.file) return true;
+    if (!stored || core.vaultId(stored) !== vault.id()) {
+      this.file = stored;
+      if (this.vault === vault) this.lock();
+      return false;
+    }
+    try {
+      vault.absorb(stored, Date.now());
+    } catch (e) {
+      const m = message(e);
+      if (m !== 'key-changed' && m !== 'key-changed-concurrent') throw e;
+      this.rekey = { name: this.device.name, remote: stored, concurrent: m === 'key-changed-concurrent' };
+      return false;
+    }
+    this.file = stored;
+    return true;
+  }
+
+  /** `mine` with what another tab added, removed or changed in the stored remotes. */
+  private async mergeRemotes(vault: Vault, mine: RemoteConfig[]): Promise<RemoteConfig[]> {
+    const sealed = await this.store.get<string>(`local:${vault.id()}`);
+    let theirs: RemoteConfig[];
+    try {
+      theirs = sealed ? (JSON.parse(vault.openLocal(sealed)) as LocalData).remotes : [];
+    } catch {
+      return mine;
+    }
+    const changedHere = (r: RemoteConfig) => this.known.get(r.name)?.setup !== setup(r);
+    const out: RemoteConfig[] = [];
+    for (const r of theirs) {
+      const own = mine.find((x) => x.name === r.name);
+      const last = this.known.get(r.name);
+      const synced = own && setup(own) === setup(r) && own.lastSync !== last?.lastSync;
+      if (own) out.push(synced || changedHere(own) ? own : r);
+      else if (!last) out.push(r);
+    }
+    for (const r of mine) if (!theirs.some((x) => x.name === r.name) && changedHere(r)) out.push(r);
+    return out;
+  }
+
+  private async writeRemotes(vault: Vault, remotes: RemoteConfig[]): Promise<void> {
+    const data: LocalData = { remotes };
+    if (this.vault === vault) this.setRemotes(remotes);
+    await this.store.set(`local:${vault.id()}`, vault.sealLocal(JSON.stringify(data)));
+  }
+
+  private setRemotes(remotes: RemoteConfig[]): void {
+    this.remotes = remotes;
+    this.known = new Map(remotes.map((r) => [r.name, { setup: setup(r), lastSync: r.lastSync }]));
+  }
+
+  /** Runs `fn` on the open vault, up to date with the other tabs. False when it did not run. */
+  private async withStored(
+    fn: (vault: Vault, remotes: RemoteConfig[]) => Promise<void> | void,
+  ): Promise<boolean> {
+    const vault = this.vault;
+    if (!vault) return false;
+    const mine = this.remotes;
+    const run = exclusive(async () => {
+      if (!(await this.mergeStored(vault))) return false;
+      await fn(vault, await this.mergeRemotes(vault, mine));
+      return true;
+    });
+    this.writes = Promise.allSettled([this.writes, run]);
+    return run;
+  }
+
+  /** Stores the remotes. */
   async saveLocal(): Promise<void> {
-    if (!this.vault) return;
-    const data: LocalData = { remotes: this.remotes };
-    await this.store.set(`local:${this.vault.id()}`, this.vault.sealLocal(JSON.stringify(data)));
+    await this.withStored((vault, remotes) => this.writeRemotes(vault, remotes));
+  }
+
+  /** Reads what another tab stored. Returns whether something changed. */
+  async refresh(): Promise<boolean> {
+    const before = this.file;
+    if (this.vault) {
+      await this.withStored((vault, remotes) => {
+        if (this.vault === vault) this.setRemotes(remotes);
+      });
+    } else {
+      this.file = (await this.store.get<string>('vault')) ?? null;
+    }
+    const changed = this.file !== before || this.rekey !== null;
+    if (changed) this.emit();
+    return changed;
   }
 
   async saveHandles(): Promise<void> {
     await this.store.set('handles', this.files);
   }
 
-  /** Seals and stores the vault (and the device-local data, whose key follows the vault key);
-   *  syncs a moment later when remotes exist. */
-  async save(sync = true): Promise<void> {
-    if (!this.vault) return;
-    const sealed = this.vault.seal();
-    this.file = sealed;
-    await this.store.set('vault', sealed);
-    await this.saveLocal();
-    if (sync && this.allRemotes().length) {
+  /** Seals and stores the vault (and the device-local data, whose key follows the vault key),
+   *  merged with what another tab stored; syncs a moment later when remotes exist. */
+  async save(sync = true, change?: (vault: Vault) => void): Promise<void> {
+    const done = await this.withStored(async (vault, remotes) => {
+      change?.(vault);
+      const sealed = vault.seal();
+      this.file = sealed;
+      await this.store.set('vault', sealed);
+      await this.writeRemotes(vault, remotes);
+    });
+    if (done && sync && this.vault && this.allRemotes().length) {
       if (this.syncTimer) clearTimeout(this.syncTimer);
       this.syncTimer = setTimeout(() => void this.syncAll(), 800);
     }
     this.emit();
+  }
+
+  /** The current code of an HOTP account, its counter moved on: two tabs never give the same.
+   *  Null when the vault cannot be written now (see `mergeStored`). */
+  async useHotp(id: string): Promise<string | null> {
+    let code: string | null = null;
+    await this.save(true, (vault) => {
+      code = vault.useHotp(id, Date.now(), this.device.id);
+    });
+    return code;
   }
 
   /** Configured remotes plus the `otpx web` one. */
@@ -251,12 +353,7 @@ export class App {
           this.lastError = `${r.name}: ${m}`;
         }
       }
-      if (this.vault === vault) {
-        await this.saveLocal();
-        const sealed = vault.seal();
-        this.file = sealed;
-        await this.store.set('vault', sealed);
-      }
+      if (this.vault === vault) await this.save(false);
     } finally {
       this.syncing = false;
       this.emit();
@@ -281,8 +378,9 @@ export class App {
   }
 
   /** Before changing the key here: take what other devices pushed (their copies under the old
-   *  key would otherwise wait until they sync again). */
+   *  key would otherwise wait until they sync again), and what other tabs stored. */
   async syncBeforeRotation(): Promise<void> {
+    await this.refresh();
     if (this.vault && this.allRemotes().length) await this.syncAll();
   }
 
@@ -333,9 +431,11 @@ export class App {
   lock(reason: 'auto' | 'user' = 'user'): void {
     if (this.lockTimer) clearTimeout(this.lockTimer);
     if (this.syncTimer) clearTimeout(this.syncTimer);
-    this.vault?.free();
+    const vault = this.vault;
     this.vault = null;
+    if (vault) void this.writes.then(() => vault.free());
     this.remotes = [];
+    this.rekey = null;
     this.emptied.clear();
     this.lockReason = reason;
     this.emit();
@@ -344,7 +444,8 @@ export class App {
   /** Erases everything this browser holds. */
   async forget(): Promise<void> {
     this.lock();
-    await this.store.clear();
+    await this.writes;
+    await exclusive(() => this.store.clear());
     this.file = null;
     this.files = new Map();
     this.emit();

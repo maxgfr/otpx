@@ -27,8 +27,9 @@ export async function copyCode(a: Account, tag?: HTMLElement): Promise<string | 
   let code: string;
   if (a.type === 'hotp') {
     try {
-      code = v.useHotp(a.id, Date.now(), app.device.id);
-      await app.save();
+      const next = await app.useHotp(a.id);
+      if (next === null) return null;
+      code = next;
     } catch (e) {
       toast(message(e), 'error');
       return null;

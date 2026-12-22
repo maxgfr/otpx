@@ -138,6 +138,12 @@ async function route(): Promise<void> {
       create(main, async (v, rc) => {
         app.recoveryPending = true;
         await app.opened(v);
+        if (!app.vault) {
+          // Another tab created or fetched a vault meanwhile: that one stays.
+          app.recoveryPending = false;
+          location.hash = '#/';
+          return;
+        }
         recovery(main, rc, () => {
           app.recoveryPending = false;
           location.hash = pendingLink.value ? '#/receive' : '#/';
@@ -213,6 +219,15 @@ async function readFragment(): Promise<void> {
   }
 }
 
+/** Back in this tab: lock if it was idle too long, show what other tabs changed. */
+function resume(): void {
+  app.checkIdle();
+  void app.refresh().then((changed) => {
+    const onList = location.hash === '' || location.hash === '#/';
+    if (changed && app.vault && !app.recoveryPending && onList) void route();
+  });
+}
+
 async function boot(): Promise<void> {
   await Promise.all([loadCore(OTPX_WASM), app.boot()]);
   setLang(detectLang(app.prefs.lang));
@@ -237,9 +252,9 @@ async function boot(): Promise<void> {
     window.addEventListener(ev, () => app.touch(), { passive: true });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && app.prefs.hideLock && app.vault) app.lock('auto');
-    if (!document.hidden) app.checkIdle();
+    if (!document.hidden) resume();
   });
-  window.addEventListener('focus', () => app.checkIdle());
+  window.addEventListener('focus', resume);
   document.addEventListener('keydown', (e) => {
     const target = e.target as HTMLElement | null;
     const typing = target?.closest('input, textarea, select');
