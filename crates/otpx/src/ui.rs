@@ -1,6 +1,7 @@
 //! Terminal output: human text, or one JSON object per line (`--json`).
 
 use std::io::{IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value, json};
 
@@ -12,6 +13,14 @@ pub struct Ui {
     json: bool,
     quiet: bool,
     color: bool,
+}
+
+/// The interactive view owns the terminal: nothing else may print or ask.
+static FULLSCREEN: AtomicBool = AtomicBool::new(false);
+
+/// Says whether the interactive view owns the terminal.
+pub fn set_fullscreen(on: bool) {
+    FULLSCREEN.store(on, Ordering::Relaxed);
 }
 
 /// Mark of a passed check.
@@ -63,7 +72,7 @@ impl Ui {
 
     /// Secondary information on stderr, hidden by `--quiet`.
     pub fn note(&self, text: &str) {
-        if !self.quiet {
+        if !self.quiet && !FULLSCREEN.load(Ordering::Relaxed) {
             eprintln!("{text}");
         }
     }
@@ -158,9 +167,11 @@ pub fn code_name(code: u8) -> &'static str {
     }
 }
 
-/// True when the user can answer prompts (stdin and stderr are terminals).
+/// True when the user can answer prompts (stdin and stderr are terminals, and the interactive
+/// view does not own them).
 pub fn interactive() -> bool {
-    std::env::var_os("OTPX_NO_INPUT").is_none()
+    !FULLSCREEN.load(Ordering::Relaxed)
+        && std::env::var_os("OTPX_NO_INPUT").is_none()
         && std::io::stdin().is_terminal()
         && std::io::stderr().is_terminal()
 }

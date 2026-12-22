@@ -30,7 +30,10 @@ struct App {
     mode: Mode,
     status: Option<(String, Instant)>,
     show_next: bool,
-    dirty: bool,
+    /// Something changed: sync when leaving.
+    changed: bool,
+    /// The user asked for a sync now.
+    sync: bool,
 }
 
 impl App {
@@ -50,6 +53,16 @@ impl App {
     fn selected(&self) -> Option<Entry> {
         let v = self.visible();
         self.state.selected().and_then(|i| v.get(i).cloned())
+    }
+
+    /// Writes a change to disk at once: the terminal may be closed any time. When it cannot be
+    /// written now (the key changed elsewhere, say), leaving tries again and can ask.
+    fn commit(&mut self, ctx: &Ctx, done: String) {
+        self.changed = true;
+        match session::write_local(ctx, &mut self.session) {
+            Ok(()) => self.flash(done),
+            Err(e) => self.flash(format!("Not saved yet: {e:#}")),
+        }
     }
 
     fn flash(&mut self, msg: impl Into<String>) {
@@ -73,13 +86,16 @@ pub fn run(ctx: &Ctx) -> anyhow::Result<ExitCode> {
         mode: Mode::Normal,
         status: None,
         show_next: false,
-        dirty: false,
+        changed: false,
+        sync: false,
     };
     app.state.select(Some(0));
     let mut terminal = ratatui::init();
+    ui::set_fullscreen(true);
     let res = event_loop(ctx, &mut terminal, &mut app);
+    ui::set_fullscreen(false);
     ratatui::restore();
-    if app.dirty {
+    if app.changed {
         session::save(ctx, &mut app.session)?;
     }
     res.map(|()| ExitCode::SUCCESS)
@@ -107,7 +123,36 @@ fn event_loop(
         if handle(ctx, app, key)? {
             return Ok(());
         }
+        if std::mem::take(&mut app.sync) {
+            sync_outside(ctx, terminal, app)?;
+        }
     }
+}
+
+/// Syncs with the terminal back to normal: a sync prints progress, and may ask for the new
+/// master password when the key changed on another device.
+fn sync_outside(
+    ctx: &Ctx,
+    terminal: &mut ratatui::DefaultTerminal,
+    app: &mut App,
+) -> anyhow::Result<()> {
+    ui::set_fullscreen(false);
+    ratatui::try_restore()?;
+    let res = crate::sync::sync_all(ctx, &mut app.session, None);
+    crossterm::terminal::enable_raw_mode()?;
+    crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
+    // A new terminal draws everything again (clearing the old one would ask the terminal where
+    // its cursor is, which not all answer).
+    *terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))?;
+    ui::set_fullscreen(true);
+    match res {
+        Ok(done) => {
+            app.changed = false;
+            app.flash(format!("Synced with {} remote(s)", done.len()));
+        }
+        Err(e) => app.flash(format!("Sync failed: {e:#}")),
+    }
+    Ok(())
 }
 
 /// Returns true to quit.
@@ -159,8 +204,12 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
                                 n += 1;
                             }
                         }
-                        app.dirty |= n > 0;
-                        app.flash(format!("Added {n} account(s)"));
+                        let done = format!("Added {n} account(s)");
+                        if n > 0 {
+                            app.commit(ctx, done);
+                        } else {
+                            app.flash(done);
+                        }
                     }
                     Ok(_) => app.flash("No otpauth:// URI in that text"),
                     Err(e) => app.flash(format!("Not added: {e}")),
@@ -180,12 +229,14 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
                     .data
                     .remove(&id, now_ms(), &device)
                     .map_err(core_failure)?;
-                app.dirty = true;
-                app.flash(format!(
-                    "Deleted {} (undo: otpx backup restore 1 --only {})",
-                    e.label(),
-                    &id[..8]
-                ));
+                app.commit(
+                    ctx,
+                    format!(
+                        "Deleted {} (undo: otpx backup restore 1 --only {})",
+                        e.label(),
+                        &id[..8]
+                    ),
+                );
             } else {
                 app.flash("Kept");
             }
@@ -208,22 +259,24 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
             KeyCode::Enter | KeyCode::Char('c') | KeyCode::Char('y') => {
                 if let Some(e) = app.selected() {
                     let code = if e.kind == Kind::Hotp {
-                        let device = ctx.config().device_id;
-                        let c = e.code_at(0).code;
-                        app.session
-                            .vault
-                            .data
-                            .advance_counter(&e.id, now_ms(), &device)
-                            .map_err(core_failure)?;
-                        app.dirty = true;
-                        c
+                        match session::take_hotp(ctx, &mut app.session, &e.id) {
+                            Ok(c) => {
+                                app.changed = true;
+                                c
+                            }
+                            Err(err) => {
+                                app.flash(format!("No code: {err:#}"));
+                                return Ok(false);
+                            }
+                        }
                     } else {
                         e.code_at(now_secs()).code
                     };
                     let secs = u64::from(app.session.vault.data.settings.clipboard_clear_secs);
                     match clipboard::copy(&code, secs) {
                         Ok(()) => app.flash(format!("Copied {} (cleared in {secs}s)", e.label())),
-                        Err(err) => app.flash(format!("Copy failed: {err}")),
+                        // The code is spent for an HOTP account: show it.
+                        Err(err) => app.flash(format!("{} ({err})", group_code(&code))),
                     }
                 }
             }
@@ -244,7 +297,7 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
                         .data
                         .update(e, now_ms(), &device)
                         .map_err(core_failure)?;
-                    app.dirty = true;
+                    app.commit(ctx, String::new());
                 }
             }
             KeyCode::Char('d') | KeyCode::Delete => {
@@ -256,14 +309,7 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
                 if ctx.config().remotes.is_empty() {
                     app.flash("No remote: otpx sync setup …");
                 } else {
-                    app.flash("Syncing…");
-                    match crate::sync::sync_all(ctx, &mut app.session, None) {
-                        Ok(done) => {
-                            app.dirty = false;
-                            app.flash(format!("Synced with {} remote(s)", done.len()));
-                        }
-                        Err(e) => app.flash(format!("Sync failed: {e:#}")),
-                    }
+                    app.sync = true;
                 }
             }
             KeyCode::Char('l') => {
@@ -487,5 +533,52 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
         y: area.y + area.height.saturating_sub(h) / 2,
         width: w.min(area.width),
         height: h.min(area.height),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_is_on_disk_at_once() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(crate::Global {
+            json: false,
+            config_dir: Some(t.path().join("cfg")),
+            data_dir: Some(t.path().join("data")),
+            offline: true,
+            quiet: true,
+        })
+        .unwrap();
+        let mut vault = otpx_core::vault::Unlocked::create("pw", now_ms(), "d")
+            .unwrap()
+            .vault;
+        for name in ["A", "B"] {
+            let entry = Entry::new(name, "me", name.as_bytes().to_vec());
+            vault.data.add(entry, now_ms(), "d").unwrap();
+        }
+        let mut app = App {
+            session: Session { vault, how: "test" },
+            query: String::new(),
+            state: ListState::default().with_selected(Some(1)),
+            mode: Mode::Normal,
+            status: None,
+            show_next: false,
+            changed: false,
+            sync: false,
+        };
+        session::write_local(&ctx, &mut app.session).unwrap();
+        let mut press = |c: char| {
+            handle(&ctx, &mut app, KeyEvent::from(KeyCode::Char(c))).unwrap();
+            let (file, _) = ctx.store.read().unwrap().unwrap();
+            let data = file.unlock_password("pw").unwrap().data;
+            let fav = data.entries.iter().any(|e| e.issuer == "B" && e.favorite);
+            (data.entries.len(), fav)
+        };
+        assert_eq!(press('f'), (2, true));
+        assert_eq!(press('d'), (2, true));
+        // The favorite moved up: the account below it goes.
+        assert_eq!(press('y'), (1, true));
     }
 }
