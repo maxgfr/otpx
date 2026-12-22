@@ -443,6 +443,36 @@ fn password_manager_csv_exports() {
 }
 
 #[test]
+fn csv_never_guesses_code_settings() {
+    let csv = "issuer,account,secret,algorithm,digits,period,type\n\
+        A,a,JBSWY3DPEHPK3PXP,SHA-3,,,\n\
+        B,b,JBSWY3DPEHPK3PXP,,six,,\n\
+        C,c,JBSWY3DPEHPK3PXP,,,1 minute,\n\
+        D,d,JBSWY3DPEHPK3PXP,HMAC-SHA-256,8,60s,TOTP\n";
+    let got = import(csv.as_bytes(), Format::Csv, None).unwrap();
+    // A wrong algorithm, length or period gives wrong codes: such rows are reported.
+    assert_eq!(got.skipped.len(), 3, "{:?}", got.skipped);
+    assert_eq!(got.entries.len(), 1);
+    let e = &got.entries[0];
+    assert_eq!(
+        (e.algorithm, e.digits, e.period),
+        (Algorithm::Sha256, 8, 60)
+    );
+}
+
+#[test]
+fn password_manager_rows_without_a_code_are_counted_once() {
+    let bw = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n\
+        ,,login,Mail,,,0,https://mail.example,bob,pw,JBSWY3DPEHPK3PXP\n\
+        ,,login,Shop,,,0,https://shop.example,bob,pw,\n\
+        ,,note,Wifi,hello,,0,,,,\n";
+    let got = import(bw.as_bytes(), Format::Csv, None).unwrap();
+    assert_eq!(got.entries.len(), 1);
+    assert_eq!(got.entries[0].account, "bob");
+    assert_eq!(got.skipped, ["2 row(s) without a one-time password"]);
+}
+
+#[test]
 fn hostile_backup_costs_are_refused() {
     // An Aegis slot asking for scrypt N=2^22 (4 GiB).
     let v: serde_json::Value =

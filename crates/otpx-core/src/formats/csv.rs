@@ -17,6 +17,15 @@ fn col(headers: &[String], names: &[&str]) -> Option<usize> {
         .find_map(|n| headers.iter().position(|h| h == n))
 }
 
+/// A number column; empty means the default.
+fn number<T: std::str::FromStr>(what: &str, text: &str, default: T) -> Result<T> {
+    if text.is_empty() {
+        return Ok(default);
+    }
+    text.parse()
+        .map_err(|_| Error::Entry(format!("{what} {text:?} is not a number")))
+}
+
 /// Reads a CSV file.
 pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
     let delim = if text
@@ -59,7 +68,15 @@ pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
     let c_issuer = col(&headers, &["issuer", "name", "title", "service"]);
     let c_account = col(
         &headers,
-        &["account", "username", "user", "login", "email", "label"],
+        &[
+            "account",
+            "username",
+            "loginusername",
+            "user",
+            "login",
+            "email",
+            "label",
+        ],
     );
     let c_algo = col(&headers, &["algorithm", "algo"]);
     let c_digits = col(&headers, &["digits", "length"]);
@@ -68,6 +85,7 @@ pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
     let c_counter = col(&headers, &["counter"]);
     let c_tags = col(&headers, &["tags", "group", "folder"]);
     let c_note = col(&headers, &["note", "notes"]);
+    let mut without = 0;
     for (n, rec) in rd.records().enumerate() {
         let rec = match rec {
             Ok(r) => r,
@@ -82,6 +100,11 @@ pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
         let u = Some(get(c_uri))
             .filter(|v| !v.to_ascii_lowercase().starts_with("http"))
             .unwrap_or("");
+        // Most logins of a password manager have no code.
+        if u.is_empty() && get(c_secret).is_empty() {
+            without += 1;
+            continue;
+        }
         let entry = (|| -> Result<Entry> {
             let mut e = if u.to_ascii_lowercase().starts_with("otpauth://") {
                 uri::parse(u)?
@@ -92,21 +115,20 @@ pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
                     get(c_secret)
                 };
                 let mut e = Entry::new("", "", b32::decode(s)?);
-                if let Some(a) = Algorithm::parse(get(c_algo)) {
-                    e.algorithm = a;
+                let algo = get(c_algo);
+                if !algo.is_empty() {
+                    e.algorithm = Algorithm::parse(algo)
+                        .ok_or_else(|| Error::Unsupported(format!("algorithm {algo}")))?;
                 }
-                if let Ok(d) = get(c_digits).parse() {
-                    e.digits = d;
-                }
-                if let Ok(p) = get(c_period).parse() {
-                    e.period = p;
-                }
+                e.digits = number("digits", get(c_digits), e.digits)?;
+                let period = get(c_period).trim_end_matches(['s', 'S']);
+                e.period = number("period", period, e.period)?;
                 e.kind = match get(c_type).to_ascii_lowercase().as_str() {
                     "hotp" => Kind::Hotp,
                     "steam" => Kind::Steam,
                     _ => Kind::Totp,
                 };
-                e.counter = get(c_counter).parse().unwrap_or(0);
+                e.counter = number("counter", get(c_counter), 0)?;
                 e
             };
             if !get(c_issuer).is_empty() && e.issuer.is_empty() {
@@ -126,6 +148,10 @@ pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
             Ok(e)
         })();
         out.push(&what, entry);
+    }
+    if without > 0 {
+        out.skipped
+            .push(format!("{without} row(s) without a one-time password"));
     }
     Ok(out)
 }
