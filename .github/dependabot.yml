@@ -33,11 +33,14 @@ updates:
       interval: daily
     cooldown:
       default-days: 3
-    ignore:
-      # 10.x only renders with conventional-changelog-writer 9, and
-      # @semantic-release/release-notes-generator 14.1.1 still ships writer 8.
-      - dependency-name: conventional-changelog-conventionalcommits
-        update-types: [version-update:semver-major]
+    groups:
+      # The release plugins depend on each other's majors: one at a time does not install.
+      semantic-release:
+        patterns:
+          - semantic-release
+          - "@semantic-release/*"
+          - conventional-changelog-conventionalcommits
+        update-types: [major, minor, patch]
   - package-ecosystem: bun
     directory: /web
     schedule:
