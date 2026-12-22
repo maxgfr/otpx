@@ -423,6 +423,15 @@ pub fn backup(a: BackupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             }
             let old = file.unlock_dek(s.vault.dek()).map_err(core_failure)?;
             let pick = |e: &Entry| only.as_deref().is_none_or(|q| e.matches(q));
+            if file.key_id != s.vault.key_id() {
+                return Err(fail(
+                    exit::AUTH,
+                    format!(
+                        "this snapshot is from before the vault key changed (password, recovery code or quick unlock): bring its accounts back with `otpx import {}` and the master password of that time",
+                        path.display()
+                    ),
+                ));
+            }
             let device = ctx.config().device_id;
             let mut changes = 0;
             if !yes
@@ -434,13 +443,19 @@ pub fn backup(a: BackupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             }
             for e in old.data.entries.iter().filter(|e| pick(e)) {
                 match s.vault.data.entries.iter().position(|x| x.id == e.id) {
-                    Some(i)
-                        if s.vault.data.entries[i].same_account(e)
-                            && s.vault.data.entries[i].label() == e.label() => {}
-                    Some(_) => {
+                    Some(i) => {
+                        let current = &s.vault.data.entries[i];
+                        let mut back = e.clone();
+                        // Used HOTP codes stay used.
+                        back.counter = back.counter.max(current.counter);
+                        back.created = current.created;
+                        back.updated = current.updated.clone();
+                        if back == *current {
+                            continue;
+                        }
                         s.vault
                             .data
-                            .update(e.clone(), now_ms(), &device)
+                            .update(back, now_ms(), &device)
                             .map_err(core_failure)?;
                         changes += 1;
                     }

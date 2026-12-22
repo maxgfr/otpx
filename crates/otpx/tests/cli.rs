@@ -623,3 +623,73 @@ fn parallel_commands_do_not_lose_or_repeat_anything() {
     run_all(remotes);
     assert_eq!(d.json(&["sync", "ls"]).len(), 6);
 }
+
+#[test]
+fn restoring_a_snapshot_brings_back_edited_fields() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH]);
+    d.ok(&["add", HOTP]);
+    d.ok(&[
+        "edit",
+        "github",
+        "--note",
+        "original",
+        "--tag",
+        "work",
+        "--favorite",
+    ]);
+    d.ok(&[
+        "edit",
+        "github",
+        "--note",
+        "",
+        "--untag",
+        "work",
+        "--no-favorite",
+    ]);
+    d.ok(&["backup", "restore", "1", "--yes"]);
+    let e = &d.json(&["show", "github"])[0];
+    assert_eq!(
+        (&e["note"], &e["tags"], &e["favorite"]),
+        (
+            &Value::from("original"),
+            &serde_json::json!(["work"]),
+            &true.into()
+        )
+    );
+    // An HOTP account used and renamed since: its name comes back, its counter stays.
+    d.ok(&["edit", "bank", "--account", "bob"]);
+    d.ok(&["code", "bank"]);
+    d.ok(&["code", "bank"]);
+    d.ok(&["backup", "restore", "3", "--yes"]);
+    let e = &d.json(&["show", "bank"])[0];
+    assert_eq!((&e["account"], &e["counter"]), (&"alice".into(), &2.into()));
+}
+
+#[test]
+fn a_snapshot_from_before_a_key_change_says_how_to_read_it() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH]);
+    d.ok(&["rm", "github", "--yes"]);
+    assert!(
+        d.stdin(&["passwd", "--password-stdin"], "another password\n")
+            .status
+            .success()
+    );
+    let snaps = d.json(&["backup", "ls"]);
+    let (n, path) = (
+        snaps[1]["n"].to_string(),
+        snaps[1]["path"].as_str().unwrap(),
+    );
+    let out = d.run(&["backup", "restore", &n, "--yes"]);
+    assert_eq!(code(&out), 6);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains(&format!("otpx import {path}")), "{err}");
+    let out = d.stdin(&["import", path, "--password-stdin"], &format!("{PW}\n"));
+    assert!(out.status.success());
+    assert_eq!(d.labels(), vec!["GitHub (me)"]);
+}
