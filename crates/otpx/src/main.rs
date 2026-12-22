@@ -257,14 +257,15 @@ impl Ctx {
         self.config.borrow().clone()
     }
 
-    /// Changes the config and writes it.
+    /// Changes the config and writes it. Another otpx may have written it since it was read
+    /// (the interactive view stays open for hours): the change applies to the current file.
     pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> anyhow::Result<()> {
-        let mut c = self.config.borrow_mut();
         let _lock = config::lock(&self.config_dir)?;
-        f(&mut c);
+        let mut c = self.config.borrow_mut();
         if Config::path(&self.config_dir).exists() {
             *c = Config::load(&self.config_dir)?;
         }
+        f(&mut c);
         c.save(&self.config_dir)
     }
 
@@ -322,7 +323,10 @@ pub fn parse_duration(s: &str) -> anyhow::Result<u64> {
             ));
         }
     };
-    Ok(n.saturating_mul(mult))
+    // Later sums in milliseconds must not overflow; nobody waits a century.
+    n.checked_mul(mult)
+        .filter(|secs| *secs <= 100 * 366 * 86_400)
+        .ok_or_else(|| fail(exit::USAGE, format!("duration {s:?} is too long")))
 }
 
 /// Human form of a duration in seconds.
@@ -382,7 +386,16 @@ fn dispatch(command: Option<Command>, ctx: &Ctx) -> anyhow::Result<ExitCode> {
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
-        Err(e) => e.exit(),
+        Err(e) => {
+            // Asked for JSON: the error is an event too (help and version stay text).
+            if e.use_stderr() && std::env::args_os().any(|a| a == "--json") {
+                let text = e.to_string();
+                let text = text.trim().trim_start_matches("error: ");
+                Ui::new(true, false).error(exit::USAGE, text);
+                return ExitCode::from(exit::USAGE);
+            }
+            e.exit()
+        }
     };
     let ui = Ui::new(cli.global.json, cli.global.quiet);
     let ctx = match Ctx::new(cli.global) {
@@ -415,6 +428,8 @@ mod tests {
         assert_eq!(parse_duration("7d").unwrap(), 604_800);
         assert!(parse_duration("abc").is_err());
         assert!(parse_duration("5y").is_err());
+        assert!(parse_duration("99999999999999999w").is_err());
+        assert!(parse_duration("18446744073709551615").is_err());
         assert_eq!(human_duration(42), "42s");
         assert_eq!(human_duration(3700), "1h01m");
     }

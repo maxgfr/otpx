@@ -177,7 +177,7 @@ pub fn unlock(a: UnlockArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         Some(0) => ctx.ui.say("Unlocked until `otpx lock`."),
         Some(t) => ctx.ui.say(&format!(
             "Unlocked for {}.",
-            human_duration((t.saturating_sub(now_ms())) / 1000)
+            human_duration(t.saturating_sub(now_ms()).div_ceil(1000))
         )),
         None => ctx.ui.say("Password checked."),
     }
@@ -518,7 +518,11 @@ pub fn config(a: ConfigArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             session::forget(ctx)?;
         }
         "auto-sync" => {
-            let b = matches!(value.as_str(), "true" | "on" | "yes" | "1");
+            let b = match value.as_str() {
+                "true" | "on" | "yes" | "1" => true,
+                "false" | "off" | "no" | "0" => false,
+                _ => return Err(fail(exit::USAGE, "auto-sync is on or off")),
+            };
             ctx.update_config(|c| c.auto_sync = b)?;
         }
         "web-base" => ctx.update_config(|c| c.web_base = value.clone())?,

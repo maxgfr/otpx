@@ -585,46 +585,6 @@ fn selftest_and_completions() {
 }
 
 #[test]
-fn parallel_commands_do_not_lose_or_repeat_anything() {
-    let t = tempfile::tempdir().unwrap();
-    let d = Device::new(t.path(), "a");
-    d.init();
-    d.ok(&["add", HOTP]);
-    // Every process gets its own HOTP code (RFC 4226, counters 0 to 5).
-    let run_all = |args: Vec<Vec<String>>| -> Vec<String> {
-        std::thread::scope(|s| {
-            let all: Vec<_> = args
-                .into_iter()
-                .map(|a| {
-                    let d = &d;
-                    s.spawn(move || d.ok(&a.iter().map(String::as_str).collect::<Vec<_>>()))
-                })
-                .collect();
-            all.into_iter().map(|h| h.join().unwrap()).collect()
-        })
-    };
-    let mut codes = run_all(vec![vec!["code".into(), "bank".into()]; 6]);
-    codes.sort();
-    assert_eq!(
-        codes.iter().map(|c| c.trim()).collect::<Vec<_>>(),
-        ["254676", "287082", "338314", "359152", "755224", "969429"]
-    );
-    // Every remote set up stays in the config.
-    let remotes = (0..6)
-        .map(|i| {
-            let dir = t.path().join(format!("r{i}"));
-            ["sync", "setup", "folder", dir.to_str().unwrap(), "--name"]
-                .map(str::to_owned)
-                .into_iter()
-                .chain([format!("r{i}")])
-                .collect()
-        })
-        .collect();
-    run_all(remotes);
-    assert_eq!(d.json(&["sync", "ls"]).len(), 6);
-}
-
-#[test]
 fn restoring_a_snapshot_brings_back_edited_fields() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");
@@ -692,4 +652,80 @@ fn a_snapshot_from_before_a_key_change_says_how_to_read_it() {
     let out = d.stdin(&["import", path, "--password-stdin"], &format!("{PW}\n"));
     assert!(out.status.success());
     assert_eq!(d.labels(), vec!["GitHub (me)"]);
+}
+
+#[test]
+fn parallel_commands_do_not_lose_or_repeat_anything() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", HOTP]);
+    // Every process gets its own HOTP code (RFC 4226, counters 0 to 5).
+    let run_all = |args: Vec<Vec<String>>| -> Vec<String> {
+        std::thread::scope(|s| {
+            let all: Vec<_> = args
+                .into_iter()
+                .map(|a| {
+                    let d = &d;
+                    s.spawn(move || d.ok(&a.iter().map(String::as_str).collect::<Vec<_>>()))
+                })
+                .collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        })
+    };
+    let mut codes = run_all(vec![vec!["code".into(), "bank".into()]; 6]);
+    codes.sort();
+    assert_eq!(
+        codes.iter().map(|c| c.trim()).collect::<Vec<_>>(),
+        ["254676", "287082", "338314", "359152", "755224", "969429"]
+    );
+    // Every remote set up stays in the config.
+    let remotes = (0..6)
+        .map(|i| {
+            let dir = t.path().join(format!("r{i}"));
+            ["sync", "setup", "folder", dir.to_str().unwrap(), "--name"]
+                .map(str::to_owned)
+                .into_iter()
+                .chain([format!("r{i}")])
+                .collect()
+        })
+        .collect();
+    run_all(remotes);
+    assert_eq!(d.json(&["sync", "ls"]).len(), 6);
+}
+
+#[test]
+fn bad_arguments_are_refused_and_reported() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    // A typo must not turn syncing off.
+    assert_eq!(code(&d.run(&["config", "auto-sync", "ture"])), 2);
+    assert_eq!(d.ok(&["config", "auto-sync"]).trim(), "true");
+    d.ok(&["config", "auto-sync", "off"]);
+    assert_eq!(d.ok(&["config", "auto-sync"]).trim(), "false");
+    let out = d.stdin(
+        &["unlock", "--password-stdin", "--ttl", "99999999999999999w"],
+        &format!("{PW}\n"),
+    );
+    assert_eq!(code(&out), 2);
+    // --json reports usage errors as events too.
+    let out = d.run(&["--json", "code"]);
+    assert_eq!(code(&out), 2);
+    let err: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(err["error"]["code"], "usage");
+    assert!(d.ok(&["--json", "--help"]).contains("Usage:"));
+}
+
+#[test]
+fn google_export_counts_what_it_wrote() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH]);
+    d.ok(&["add", &format!("{AWS}&digits=7")]);
+    d.ok(&["add", &format!("{MAIL}&period=60")]);
+    let out = d.dir.join("g.txt");
+    let events = d.json(&["export", "-f", "google", "-o", out.to_str().unwrap()]);
+    assert_eq!(events.last().unwrap()["count"], 1);
 }

@@ -223,9 +223,11 @@ pub fn export(a: ExportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         v
     };
     entries.sort_by_key(|x| x.label().to_lowercase());
+    let mut count = entries.len();
     if fmt == ExportFormat::Google {
         for l in formats::google::not_exportable(&entries) {
-            ctx.ui.warn(&format!("{} cannot go to Google Authenticator (Steam, or a period other than 30 s): left out", ui::clean(&l)));
+            ctx.ui.warn(&format!("{} cannot go to Google Authenticator (Steam, a period other than 30 s, or not 6 or 8 digits): left out", ui::clean(&l)));
+            count -= 1;
         }
     }
     if a.qr {
@@ -261,7 +263,7 @@ pub fn export(a: ExportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         )
         .map_err(core_failure)?
     };
-    write_out(ctx, &a, body.as_bytes(), &a.format, entries.len())
+    write_out(ctx, &a, body.as_bytes(), &a.format, count)
 }
 
 fn write_out(
@@ -421,8 +423,6 @@ pub fn backup(a: BackupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                     "this snapshot is of another vault (import it with `otpx import`)",
                 ));
             }
-            let old = file.unlock_dek(s.vault.dek()).map_err(core_failure)?;
-            let pick = |e: &Entry| only.as_deref().is_none_or(|q| e.matches(q));
             if file.key_id != s.vault.key_id() {
                 return Err(fail(
                     exit::AUTH,
@@ -432,6 +432,8 @@ pub fn backup(a: BackupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                     ),
                 ));
             }
+            let old = file.unlock_dek(s.vault.dek()).map_err(core_failure)?;
+            let pick = |e: &Entry| only.as_deref().is_none_or(|q| e.matches(q));
             let device = ctx.config().device_id;
             let mut changes = 0;
             if !yes
