@@ -83,6 +83,8 @@ fn code(out: &Output) -> i32 {
 
 const GH: &str = "otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP&issuer=GitHub";
 const AWS: &str = "otpauth://totp/AWS:root?secret=GEZDGNBVGY3TQOJQ&issuer=AWS";
+const HOTP: &str =
+    "otpauth://hotp/Bank:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0&issuer=Bank";
 const MAIL: &str = "otpauth://totp/Mail:x?secret=MFRGGZDFMZTWQ2LK&issuer=Mail";
 
 #[test]
@@ -580,4 +582,44 @@ fn selftest_and_completions() {
     assert!(d.ok(&["selftest"]).contains("selftest ok"));
     assert!(d.ok(&["completions", "zsh"]).contains("otpx"));
     assert!(d.ok(&["--help"]).contains("Exit codes") || d.ok(&["--help"]).contains("otpx"));
+}
+
+#[test]
+fn parallel_commands_do_not_lose_or_repeat_anything() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", HOTP]);
+    // Every process gets its own HOTP code (RFC 4226, counters 0 to 5).
+    let run_all = |args: Vec<Vec<String>>| -> Vec<String> {
+        std::thread::scope(|s| {
+            let all: Vec<_> = args
+                .into_iter()
+                .map(|a| {
+                    let d = &d;
+                    s.spawn(move || d.ok(&a.iter().map(String::as_str).collect::<Vec<_>>()))
+                })
+                .collect();
+            all.into_iter().map(|h| h.join().unwrap()).collect()
+        })
+    };
+    let mut codes = run_all(vec![vec!["code".into(), "bank".into()]; 6]);
+    codes.sort();
+    assert_eq!(
+        codes.iter().map(|c| c.trim()).collect::<Vec<_>>(),
+        ["254676", "287082", "338314", "359152", "755224", "969429"]
+    );
+    // Every remote set up stays in the config.
+    let remotes = (0..6)
+        .map(|i| {
+            let dir = t.path().join(format!("r{i}"));
+            ["sync", "setup", "folder", dir.to_str().unwrap(), "--name"]
+                .map(str::to_owned)
+                .into_iter()
+                .chain([format!("r{i}")])
+                .collect()
+        })
+        .collect();
+    run_all(remotes);
+    assert_eq!(d.json(&["sync", "ls"]).len(), 6);
 }

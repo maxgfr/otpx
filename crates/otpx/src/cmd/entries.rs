@@ -316,17 +316,15 @@ pub fn code(a: CodeArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let e = resolve(&s.vault.data, &a.query)?.clone();
     if e.kind == Kind::Hotp {
         // An HOTP code is used once: show the current counter's code, then move on.
-        let c = e.code_at(0);
-        if !a.next {
-            let device = ctx.config().device_id;
-            s.vault
-                .data
-                .advance_counter(&e.id, now_ms(), &device)
-                .map_err(core_failure)?;
-            session::save(ctx, &mut s)?;
-        }
+        let c = if a.next {
+            e.code_at(0).code
+        } else {
+            let c = session::take_hotp(ctx, &mut s, &e.id)?;
+            session::auto_sync(ctx, &mut s);
+            c
+        };
         let clear = u64::from(s.vault.data.settings.clipboard_clear_secs);
-        return output_code(ctx, &e, &c.code, 0, a.copy.then_some(clear), None);
+        return output_code(ctx, &e, &c, 0, a.copy.then_some(clear), None);
     }
     if a.watch && !ctx.ui.is_json() && !a.copy {
         loop {

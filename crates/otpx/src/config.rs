@@ -173,6 +173,11 @@ fn hostname() -> String {
         .unwrap_or_else(|| "this device".to_owned())
 }
 
+/// Taken around every change of the files in the config directory (read, change, write).
+pub fn lock(dir: &Path) -> anyhow::Result<paths::Lock> {
+    paths::lock(&dir.join("config.lock"))
+}
+
 impl Config {
     fn fresh() -> anyhow::Result<Config> {
         Ok(Config {

@@ -110,6 +110,7 @@ impl Secrets {
     /// Sets the secret `name`.
     pub fn set(&self, name: &str, value: &[u8]) -> anyhow::Result<()> {
         if let Some(path) = &self.file {
+            let _lock = crate::config::lock(path.parent().unwrap_or(Path::new(".")))?;
             let mut map = Secrets::read_file(path)?;
             map.insert(name.to_owned(), data_encoding::BASE64.encode(value));
             let s = Zeroizing::new(serde_json::to_string_pretty(&map).expect("map serializes"));
@@ -123,6 +124,7 @@ impl Secrets {
     /// Removes the secret `name` (no error when absent).
     pub fn delete(&self, name: &str) -> anyhow::Result<()> {
         if let Some(path) = &self.file {
+            let _lock = crate::config::lock(path.parent().unwrap_or(Path::new(".")))?;
             let mut map = Secrets::read_file(path)?;
             if map.remove(name).is_some() {
                 let s = serde_json::to_string_pretty(&map).expect("map serializes");

@@ -485,6 +485,12 @@ pub fn sync_before_rotation(ctx: &Ctx, s: &mut Session) {
 /// syncs when remotes are set (best effort).
 pub fn save(ctx: &Ctx, s: &mut Session) -> anyhow::Result<()> {
     write_local(ctx, s)?;
+    auto_sync(ctx, s);
+    Ok(())
+}
+
+/// Syncs a saved change when remotes are set (best effort).
+pub fn auto_sync(ctx: &Ctx, s: &mut Session) {
     if ctx.may_auto_sync() && !ctx.config().remotes.is_empty() {
         match crate::sync::sync_all(ctx, s, None) {
             Ok(_) => {}
@@ -493,12 +499,48 @@ pub fn save(ctx: &Ctx, s: &mut Session) -> anyhow::Result<()> {
             )),
         }
     }
-    Ok(())
+}
+
+/// The current code of an HOTP account, its counter moved on. One step for every otpx
+/// process: two of them never give the same code.
+pub fn take_hotp(ctx: &Ctx, s: &mut Session, id: &str) -> anyhow::Result<String> {
+    let _lock = ctx.store.lock()?;
+    merge_disk(ctx, s)?;
+    let code = s
+        .vault
+        .data
+        .entries
+        .iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| fail(exit::NOT_FOUND, "this account was deleted meanwhile"))?
+        .code_at(0)
+        .code;
+    let device = ctx.config().device_id;
+    s.vault
+        .data
+        .advance_counter(id, now_ms(), &device)
+        .map_err(core_failure)?;
+    write_locked(ctx, s)?;
+    Ok(code)
 }
 
 /// Saves the vault locally only.
 pub fn write_local(ctx: &Ctx, s: &mut Session) -> anyhow::Result<()> {
     let _lock = ctx.store.lock()?;
+    write_locked(ctx, s)
+}
+
+fn write_locked(ctx: &Ctx, s: &mut Session) -> anyhow::Result<()> {
+    if merge_disk(ctx, s)? {
+        let json = s.vault.seal().map_err(core_failure)?.to_json();
+        ctx.store.write(&json, now_ms())?;
+    }
+    refresh_cache(ctx, &s.vault)
+}
+
+/// Merges what another otpx wrote since `s` was opened (under the store's lock). Returns
+/// whether `s` differs from the file.
+fn merge_disk(ctx: &Ctx, s: &mut Session) -> anyhow::Result<bool> {
     if let Some((disk, _)) = ctx.store.read()?
         && disk.id == s.vault.id
     {
@@ -509,8 +551,7 @@ pub fn write_local(ctx: &Ctx, s: &mut Session) -> anyhow::Result<()> {
                     s.vault.absorb(&other, now_ms()).map_err(core_failure)?;
                     // Same content: keep the file (a new nonce would only make a needless snapshot).
                     if s.vault.data == other.data && s.vault.keyring == other.keyring {
-                        refresh_cache(ctx, &s.vault)?;
-                        return Ok(());
+                        return Ok(false);
                     }
                 }
             }
@@ -530,9 +571,7 @@ pub fn write_local(ctx: &Ctx, s: &mut Session) -> anyhow::Result<()> {
             }
         }
     }
-    let json = s.vault.seal().map_err(core_failure)?.to_json();
-    ctx.store.write(&json, now_ms())?;
-    refresh_cache(ctx, &s.vault)
+    Ok(true)
 }
 
 /// Tells the user when a merge took another device's keyring.

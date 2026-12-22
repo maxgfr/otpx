@@ -260,7 +260,11 @@ impl Ctx {
     /// Changes the config and writes it.
     pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> anyhow::Result<()> {
         let mut c = self.config.borrow_mut();
+        let _lock = config::lock(&self.config_dir)?;
         f(&mut c);
+        if Config::path(&self.config_dir).exists() {
+            *c = Config::load(&self.config_dir)?;
+        }
         c.save(&self.config_dir)
     }
 
