@@ -20,9 +20,14 @@ pub struct ClearArgs {
 
 /// Copies `text`, cleared after `secs` seconds (0: never cleared).
 pub fn copy(text: &str, secs: u64) -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
-    let mut child = Command::new(exe)
-        .args(["__clear-clipboard", "--after", &secs.to_string()])
+    let mut helper = Command::new(std::env::current_exe()?);
+    helper.args(["__clear-clipboard", "--after", &secs.to_string()]);
+    hand_over(helper, text)
+}
+
+/// Starts the helper, gives it `text` and waits for the copy itself.
+fn hand_over(mut helper: Command, text: &str) -> anyhow::Result<()> {
+    let mut child = helper
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -37,10 +42,24 @@ pub fn copy(text: &str, secs: u64) -> anyhow::Result<()> {
         .stdin
         .take()
         .ok_or_else(|| fail(exit::ERROR, "clipboard helper has no stdin"))?;
-    stdin.write_all(text.as_bytes())?;
+    // A helper that already failed closed the pipe: its status, below, says so.
+    let _ = stdin.write_all(text.as_bytes());
     drop(stdin);
-    // Wait for the copy itself (the helper writes nothing; it closes stdout once copied).
-    std::thread::sleep(Duration::from_millis(150));
+    // It outlives this command to clear the clipboard; when it cannot copy (no graphical
+    // session), it ends at once with an error.
+    for _ in 0..15 {
+        std::thread::sleep(Duration::from_millis(10));
+        match child.try_wait()? {
+            Some(status) if status.success() => return Ok(()),
+            Some(_) => {
+                return Err(fail(
+                    exit::ERROR,
+                    "nothing was copied: no clipboard here (no graphical session?)",
+                ));
+            }
+            None => {}
+        }
+    }
     Ok(())
 }
 
@@ -56,7 +75,10 @@ pub fn clear(args: ClearArgs) -> anyhow::Result<ExitCode> {
         use arboard::SetExtLinux;
         if args.after > 0 {
             // Serves the clipboard until the deadline, then lets go of it.
-            let _ = cb.set().wait_until(deadline).text(text.clone());
+            cb.set()
+                .wait_until(deadline)
+                .text(text)
+                .map_err(|e| fail(exit::ERROR, format!("clipboard: {e}")))?;
             return Ok(ExitCode::SUCCESS);
         }
     }
@@ -70,4 +92,18 @@ pub fn clear(args: ClearArgs) -> anyhow::Result<ExitCode> {
         let _ = cb.clear();
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_copy_is_reported() {
+        assert!(hand_over(Command::new("false"), "123456").is_err());
+        assert!(hand_over(Command::new("true"), "123456").is_ok());
+        let mut waiting = Command::new("sleep");
+        waiting.arg("1");
+        assert!(hand_over(waiting, "123456").is_ok());
+    }
 }
