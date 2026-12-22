@@ -154,12 +154,16 @@ pub fn detect(bytes: &[u8]) -> Format {
     if bytes.starts_with(b"SQLite format 3\0") {
         return Format::MsAuth;
     }
+    // Before the text formats: an age file without its armor is binary after the header.
+    if bytes.starts_with(b"age-encryption.org/") {
+        return Format::TotpCli;
+    }
     let Ok(text) = std::str::from_utf8(bytes) else {
         // Binary and not an image: andOTP's encrypted backup has no header at all.
         return Format::AndOtp;
     };
     let t = text.trim_start_matches('\u{feff}').trim_start();
-    if t.starts_with("age-encryption.org/") || t.starts_with("-----BEGIN AGE ENCRYPTED FILE-----") {
+    if t.starts_with("-----BEGIN AGE ENCRYPTED FILE-----") {
         return Format::TotpCli;
     }
     if crate::vault::VaultFile::sniff(t) {

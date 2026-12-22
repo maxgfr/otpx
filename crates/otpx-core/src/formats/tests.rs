@@ -208,8 +208,8 @@ fn totp_cli_file() {
         ),
         (8, 60, Algorithm::Sha256)
     );
-    // The encrypted file is an armored age file with a scrypt passphrase stanza.
-    let enc = {
+    // The encrypted file is an age file with a scrypt passphrase stanza, armored or not.
+    let encrypt = |armor: age::armor::Format| {
         use std::io::Write;
         // totp-cli writes scrypt work factor 15.
         let mut r =
@@ -218,22 +218,18 @@ fn totp_cli_file() {
         let e =
             age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient)).unwrap();
         let mut out = Vec::new();
-        let armor =
-            age::armor::ArmoredWriter::wrap_output(&mut out, age::armor::Format::AsciiArmor)
-                .unwrap();
+        let armor = age::armor::ArmoredWriter::wrap_output(&mut out, armor).unwrap();
         let mut w = e.wrap_output(armor).unwrap();
         w.write_all(json.as_bytes()).unwrap();
         w.finish().unwrap().finish().unwrap();
         out
     };
-    assert_eq!(detect(&enc), Format::TotpCli);
-    assert_eq!(
-        import(&enc, Format::Auto, Some("cli pw"))
-            .unwrap()
-            .entries
-            .len(),
-        2
-    );
+    for armor in [age::armor::Format::AsciiArmor, age::armor::Format::Binary] {
+        let enc = encrypt(armor);
+        assert_eq!(detect(&enc), Format::TotpCli);
+        let got = import(&enc, Format::Auto, Some("cli pw")).unwrap();
+        assert_eq!(got.entries.len(), 2);
+    }
 }
 
 #[test]
