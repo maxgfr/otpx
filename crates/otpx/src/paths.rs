@@ -89,23 +89,7 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts
-            .open(&tmp)
-            .with_context(|| format!("creating {}", tmp.display()))?;
-        f.write_all(bytes)
-            .and_then(|()| f.sync_all())
-            .with_context(|| format!("writing {}", tmp.display()))?;
-    }
-    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    replace(dir, &format!(".{name}"), path, bytes)?;
     if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();
     }
@@ -125,24 +109,54 @@ pub fn write_export(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
             format!("{} is not a directory", dir.display()),
         ));
     }
-    let tmp = dir.join(format!(".otpx-export.{}.tmp", std::process::id()));
+    replace(dir, ".otpx-export", path, bytes)
+}
+
+/// Writes a new file in `dir`, then renames it to `path`. Whatever fails, the new file does not
+/// stay behind: it may hold secrets in clear.
+fn replace(dir: &Path, prefix: &str, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let tmp = dir.join(format!("{prefix}.{}.tmp", std::process::id()));
+    // Left by a killed process; created anew, so a link planted in a shared directory is
+    // never followed.
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts
-            .open(&tmp)
-            .with_context(|| format!("creating {}", tmp.display()))?;
-        f.write_all(bytes)
-            .and_then(|()| f.sync_all())
-            .with_context(|| format!("writing {}", tmp.display()))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
-    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
+    let mut f = opts
+        .open(&tmp)
+        .with_context(|| format!("creating {}", tmp.display()))?;
+    let done = f
+        .write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .with_context(|| format!("writing {}", path.display()));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// An exclusive lock between otpx processes, released on drop.
+pub struct Lock {
+    _file: std::fs::File,
+}
+
+/// Takes the lock file `path` (waits for another otpx holding it).
+pub fn lock(path: &Path) -> anyhow::Result<Lock> {
+    make_private_dir(path.parent().unwrap_or(Path::new(".")))?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    f.lock()
+        .with_context(|| format!("locking {}", path.display()))?;
+    Ok(Lock { _file: f })
 }
 
 /// Refuses a file or directory others can read.
@@ -215,5 +229,26 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"two");
         check_private(&p).unwrap();
         check_private(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_failed_export_leaves_no_clear_text_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("out");
+        std::fs::create_dir(&target).unwrap();
+        assert!(write_export(&target, b"secret").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_export_never_follows_a_planted_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let spy = dir.path().join("spy");
+        let tmp = format!(".otpx-export.{}.tmp", std::process::id());
+        std::os::unix::fs::symlink(&spy, dir.path().join(tmp)).unwrap();
+        write_export(&dir.path().join("out"), b"secret").unwrap();
+        assert!(!spy.exists());
+        assert_eq!(std::fs::read(dir.path().join("out")).unwrap(), b"secret");
     }
 }

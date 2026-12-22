@@ -20,11 +20,6 @@ pub struct Store {
     pub dir: PathBuf,
 }
 
-/// An exclusive lock on the vault, released on drop.
-pub struct Lock {
-    _file: std::fs::File,
-}
-
 impl Store {
     /// The vault file.
     pub fn vault(&self) -> PathBuf {
@@ -42,18 +37,8 @@ impl Store {
     }
 
     /// Takes the lock (waits for another otpx writing the vault).
-    pub fn lock(&self) -> anyhow::Result<Lock> {
-        paths::make_private_dir(&self.dir)?;
-        let p = self.dir.join("vault.lock");
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&p)
-            .with_context(|| format!("opening {}", p.display()))?;
-        f.lock()
-            .with_context(|| format!("locking {}", p.display()))?;
-        Ok(Lock { _file: f })
+    pub fn lock(&self) -> anyhow::Result<paths::Lock> {
+        paths::lock(&self.dir.join("vault.lock"))
     }
 
     /// Reads the vault file.
