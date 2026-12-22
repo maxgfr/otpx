@@ -1,11 +1,12 @@
 //! Import, export, QR codes and snapshots.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use otpx_core::formats::{self, ExportFormat, Format};
 use otpx_core::model::Entry;
+use otpx_core::vault::{SlotKind, Unlocked, VaultFile};
 use serde_json::json;
 
 use super::{entry_json, resolve};
@@ -321,6 +322,52 @@ fn show_qr_sequence(ctx: &Ctx, codes: &[String]) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Why a snapshot under another vault key is not restored, what opens it and how to use it. The
+/// vault remembers the keys it retired, but they are not used here: someone who knew an old
+/// password could have written that file.
+fn other_key(file: &VaultFile, vault: &Unlocked, path: &Path) -> String {
+    let slots = |kind| vault.keyring.slots.iter().filter(move |s| s.kind == kind);
+    let shared = |kind| slots(kind).any(|now| file.keyring.slots.iter().any(|s| s.id == now.id));
+    let before = vault.keyring.retired.contains(&file.key_id);
+    let changed = slots(SlotKind::Password)
+        .map(|s| s.created)
+        .max()
+        .filter(|t| *t > 0)
+        .map(|t| crate::human_duration(now_ms().saturating_sub(t) / 1000));
+    let opens = match (shared(SlotKind::Password), changed) {
+        (true, _) => {
+            "The master password was the same then: your current master password opens it".to_owned()
+        }
+        (false, Some(ago)) if before => format!(
+            "It opens with the master password you had before you changed it {ago} ago; your current master password does not open it"
+        ),
+        _ => "It opens with the master password this vault had when it was made; your current master password does not open it".to_owned(),
+    };
+    let recovery = if shared(SlotKind::Recovery) {
+        " (your current recovery code does too)"
+    } else {
+        ""
+    };
+    let when = if before {
+        "is from before the vault key changed"
+    } else {
+        "is under a vault key this device never used"
+    };
+    format!(
+        "this snapshot {when}, so it cannot be restored in place. {opens}{recovery}. To bring back the accounts you no longer have, run `otpx import {}` and type that password; the accounts you still have stay as they are",
+        shell_word(&path.to_string_lossy())
+    )
+}
+
+/// `text` as one word of a shell command.
+fn shell_word(text: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+=:@%,".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        return text.to_owned();
+    }
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 /// `otpx qr`.
 #[derive(Debug, clap::Args)]
 pub struct QrArgs {
@@ -424,13 +471,7 @@ pub fn backup(a: BackupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                 ));
             }
             if file.key_id != s.vault.key_id() {
-                return Err(fail(
-                    exit::AUTH,
-                    format!(
-                        "this snapshot is from before the vault key changed (password, recovery code or quick unlock): bring its accounts back with `otpx import {}` and the master password of that time",
-                        path.display()
-                    ),
-                ));
+                return Err(fail(exit::AUTH, other_key(&file, &s.vault, &path)));
             }
             let old = file.unlock_dek(s.vault.dek()).map_err(core_failure)?;
             let pick = |e: &Entry| only.as_deref().is_none_or(|q| e.matches(q));

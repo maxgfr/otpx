@@ -629,7 +629,7 @@ fn restoring_a_snapshot_brings_back_edited_fields() {
 }
 
 #[test]
-fn a_snapshot_from_before_a_key_change_says_how_to_read_it() {
+fn a_snapshot_from_before_a_password_change_names_the_password_it_needs() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");
     d.init();
@@ -649,6 +649,44 @@ fn a_snapshot_from_before_a_key_change_says_how_to_read_it() {
     assert_eq!(code(&out), 6);
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(err.contains(&format!("otpx import {path}")), "{err}");
+    assert!(err.contains("the master password you had before"), "{err}");
+    assert!(
+        err.contains("your current master password does not"),
+        "{err}"
+    );
+    // The recovery code did not change with the password.
+    assert!(err.contains("your current recovery code"), "{err}");
+    assert_eq!(
+        code(&d.stdin(&["import", path, "--password-stdin"], "another password\n")),
+        6
+    );
+    let out = d.stdin(&["import", path, "--password-stdin"], &format!("{PW}\n"));
+    assert!(out.status.success());
+    assert_eq!(d.labels(), vec!["GitHub (me)"]);
+}
+
+#[test]
+fn a_snapshot_from_before_a_new_recovery_code_opens_with_the_current_password() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a b");
+    d.init();
+    d.ok(&["add", GH]);
+    d.ok(&["rm", "github", "--yes"]);
+    d.ok(&["recovery", "--reset"]);
+    let snaps = d.json(&["backup", "ls"]);
+    let (n, path) = (
+        snaps[1]["n"].to_string(),
+        snaps[1]["path"].as_str().unwrap(),
+    );
+    let out = d.run(&["backup", "restore", &n, "--yes"]);
+    assert_eq!(code(&out), 6);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        err.contains("your current master password opens it"),
+        "{err}"
+    );
+    // A path with a space can be pasted into a shell.
+    assert!(err.contains(&format!("otpx import '{path}'")), "{err}");
     let out = d.stdin(&["import", path, "--password-stdin"], &format!("{PW}\n"));
     assert!(out.status.success());
     assert_eq!(d.labels(), vec!["GitHub (me)"]);
