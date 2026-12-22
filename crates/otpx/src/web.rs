@@ -1,12 +1,17 @@
 //! `otpx web`: the web app served from this machine.
 //!
 //! Its origin (`http://127.0.0.1:<port>`) is its own, unlike the GitHub Pages copy which
-//! shares `maxgfr.github.io` with other sites. With a one-time token in the URL fragment,
-//! the page also reads and writes the local vault file through `/api/vault` (encrypted
-//! blobs only: the page decrypts with your password, like everywhere else).
+//! shares `maxgfr.github.io` with other sites. With a token made for this run in the URL
+//! fragment, the page also reads and writes the local vault file through `/api/vault`
+//! (encrypted blobs only: the page decrypts with your password, like everywhere else).
+//!
+//! Every local user can read the arguments of a process, so the browser is not started with
+//! that URL but with a private file that redirects to it ([`Redirect`]).
 
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use tiny_http::{Header, Method, Response, Server};
 
@@ -117,7 +122,68 @@ pub fn serve(ctx: &Ctx, source: Source, port: u16, open_browser: bool) -> anyhow
             format!("cannot listen on 127.0.0.1:{port}: {e} (try --port)"),
         )
     })?;
-    let port = server.server_addr().to_ip().map_or(port, |a| a.port());
+    // Detached: some launchers only return when the browser quits.
+    let open: Opener = &|target| open::that_detached(target);
+    run(ctx, &source, &server, open_browser.then_some(open))
+}
+
+/// Opens what it is given in the browser.
+type Opener<'a> = &'a dyn Fn(&OsStr) -> std::io::Result<()>;
+
+/// A page only this user can read, which sends the browser to the URL holding the token.
+/// Removed when the web app used the token, or after [`Redirect::LIFETIME`].
+struct Redirect {
+    page: PathBuf,
+    url: String,
+    since: Instant,
+    hinted: bool,
+}
+
+impl Redirect {
+    /// A browser that shows the app does it well before this.
+    const HINT_AFTER: Duration = Duration::from_secs(10);
+    const LIFETIME: Duration = Duration::from_secs(60);
+
+    fn write(ctx: &Ctx, port: u16, url: &str) -> anyhow::Result<Redirect> {
+        // The port is this process's alone: a page left there by a killed one is replaced.
+        let page = std::path::absolute(ctx.store.dir.join(format!("web-{port}.html")))?;
+        let html = format!(
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+             <meta name=\"referrer\" content=\"no-referrer\">\n\
+             <meta http-equiv=\"refresh\" content=\"0;url={url}\">\n<title>otpx</title>\n</head>\n\
+             <body><p><a href=\"{url}\">Open otpx</a></p></body>\n</html>\n"
+        );
+        crate::paths::write_private(&page, html.as_bytes())?;
+        Ok(Redirect {
+            page,
+            url: url.to_owned(),
+            since: Instant::now(),
+            hinted: false,
+        })
+    }
+
+    /// Called while nothing uses the token: says how to open the app by hand (a sandboxed
+    /// browser may not read the page), then whether the page is still worth keeping.
+    fn waiting(&mut self, ctx: &Ctx, waited: Duration) -> bool {
+        if !self.hinted && waited >= Redirect::HINT_AFTER {
+            self.hinted = true;
+            ctx.ui.note(&format!(
+                "The browser has not opened the vault yet. If it shows an error, open {}",
+                self.url
+            ));
+        }
+        waited < Redirect::LIFETIME
+    }
+}
+
+impl Drop for Redirect {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.page);
+    }
+}
+
+fn run(ctx: &Ctx, source: &Source, server: &Server, browser: Option<Opener>) -> anyhow::Result<()> {
+    let port = server.server_addr().to_ip().map_or(0, |a| a.port());
     let token = otpx_core::model::random_id(24).map_err(crate::core_failure)?;
     // `localhost`, not 127.0.0.1: passkeys (Touch ID) only work on a domain.
     let base = format!("http://localhost:{port}/");
@@ -127,11 +193,29 @@ pub fn serve(ctx: &Ctx, source: Source, port: u16, open_browser: bool) -> anyhow
     ctx.ui.say(&format!(
         "otpx web app on {base} (local vault linked). Ctrl-C to stop."
     ));
-    if !open_browser || open::that(&url).is_err() {
+    let mut redirect = browser.and_then(|open| {
+        let r = Redirect::write(ctx, port, &url).ok()?;
+        open(r.page.as_os_str()).is_ok().then_some(r)
+    });
+    if redirect.is_none() {
         ctx.ui.note(&format!("Open {url}"));
     }
     let allowed_hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
-    for mut req in server.incoming_requests() {
+    loop {
+        let next = match &mut redirect {
+            Some(r) => {
+                if !r.waiting(ctx, r.since.elapsed()) {
+                    redirect = None;
+                }
+                server.recv_timeout(Duration::from_secs(1))
+            }
+            None => server.recv().map(Some),
+        };
+        let mut req = match next {
+            Ok(Some(req)) => req,
+            Ok(None) => continue,
+            Err(_) => break,
+        };
         // DNS rebinding: only our own host names.
         let host = req
             .headers()
@@ -156,6 +240,8 @@ pub fn serve(ctx: &Ctx, source: Source, port: u16, open_browser: bool) -> anyhow
                 ));
                 continue;
             }
+            // The browser has the token: the page that carried it goes.
+            redirect = None;
             let resp = api_vault(ctx, &mut req);
             let _ = req.respond(secured(resp));
             continue;
@@ -235,3 +321,82 @@ fn api_vault(ctx: &Ctx, req: &mut tiny_http::Request) -> Response<std::io::Curso
 }
 
 use std::io::Read as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    fn ctx(dir: &std::path::Path) -> Ctx {
+        Ctx::new(crate::Global {
+            json: false,
+            config_dir: Some(dir.join("cfg")),
+            data_dir: Some(dir.join("data")),
+            offline: true,
+            quiet: true,
+        })
+        .unwrap()
+    }
+
+    fn status(port: u16, path: &str, token: Option<&str>) -> u16 {
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let token = token.map_or(String::new(), |t| format!("X-Otpx-Token: {t}\r\n"));
+        write!(
+            c,
+            "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n{token}Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        c.read_to_string(&mut answer).unwrap();
+        answer.split(' ').nth(1).unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn the_browser_gets_the_token_without_showing_it_to_other_users() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let server = std::sync::Arc::new(Server::http(("127.0.0.1", 0)).unwrap());
+        let port = server.server_addr().to_ip().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let open: Opener = &|target| {
+                tx.send(target.to_owned()).unwrap();
+                Ok(())
+            };
+            run(&ctx(&root), &Source::Dir(root.clone()), &server, Some(open))
+        });
+        // What the browser is started with, which every local user can read in `ps`.
+        let target = rx.recv().unwrap();
+        let shown = target.to_string_lossy().into_owned();
+        assert!(!shown.contains("local="), "{shown}");
+        let page = PathBuf::from(target);
+        assert!(page.is_absolute());
+        crate::paths::check_private(&page).unwrap();
+        let html = std::fs::read_to_string(&page).unwrap();
+        let token = html.split("#local=").nth(1).unwrap();
+        let token = token.split('"').next().unwrap();
+        assert!(html.contains(&format!("url=http://localhost:{port}/#local={token}\"")));
+        assert!(!shown.contains(token));
+        // It goes once the browser used it, not before.
+        assert_eq!(status(port, "/api/vault", None), 401);
+        assert_eq!(status(port, "/api/vault", Some("guess")), 401);
+        assert!(page.exists());
+        assert_eq!(status(port, "/api/vault", Some(token)), 404);
+        assert!(!page.exists());
+        assert_eq!(status(port, "/api/vault", Some(token)), 404);
+    }
+
+    #[test]
+    fn an_unused_redirect_page_does_not_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ctx(dir.path());
+        let mut r = Redirect::write(&ctx, 1, "http://localhost:1/#local=x").unwrap();
+        let page = r.page.clone();
+        assert!(r.waiting(&ctx, Duration::from_secs(1)) && !r.hinted);
+        assert!(r.waiting(&ctx, Redirect::HINT_AFTER) && r.hinted);
+        assert!(!r.waiting(&ctx, Redirect::LIFETIME));
+        assert!(page.exists());
+        drop(r);
+        assert!(!page.exists());
+    }
+}
