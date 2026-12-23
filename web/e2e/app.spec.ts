@@ -229,7 +229,7 @@ test('two tabs keep the changes of both, and forgetting the vault leaves other a
   context,
 }) => {
   await createVault(page);
-  // Another app of the same origin (maxgfr.github.io is shared).
+  // Another app of the same origin (the old address, maxgfr.github.io, was shared).
   await page.evaluate(async () => {
     localStorage.setItem('other-app', 'kept');
     const cache = await caches.open('other-app-v1');

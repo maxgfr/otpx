@@ -1,7 +1,7 @@
 # Sharing accounts
 
 - **Link** (`otpx share link <query…> [--expires 1d] [--passphrase]`): an
-  encrypted link to https://maxgfr.github.io/otpx/#s=… ; the key is in the URL
+  encrypted link to https://otpx.maxgfr.fr/#s=… ; the key is in the URL
   fragment, which browsers never send to a server. Opens in the web app or with
   `otpx receive '<link>'`. Without a server a link cannot be revoked: whoever
   has it can add the account until it expires. A passphrase (asked in the

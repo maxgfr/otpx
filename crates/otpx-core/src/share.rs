@@ -20,7 +20,7 @@ use crate::model::{Entry, Identity};
 use crate::{Error, Result};
 
 /// Where links point by default.
-pub const DEFAULT_BASE: &str = "https://maxgfr.github.io/otpx/";
+pub const DEFAULT_BASE: &str = "https://otpx.maxgfr.fr/";
 
 /// What a share carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,11 +248,14 @@ mod tests {
     #[test]
     fn link_round_trip() {
         let link = create_link(DEFAULT_BASE, &sample(), None).unwrap();
-        assert!(link.starts_with("https://maxgfr.github.io/otpx/#s=3."));
+        assert!(link.starts_with("https://otpx.maxgfr.fr/#s=3."));
         assert!(!link_needs_passphrase(&link));
         assert_eq!(open_link(&link, None, 1).unwrap(), sample());
         let frag = link.split_once('#').unwrap().1;
         assert_eq!(open_link(frag, None, 1).unwrap(), sample());
+        // The address of the web app before it had its own domain.
+        let old = format!("https://maxgfr.github.io/otpx/#{frag}");
+        assert_eq!(open_link(&old, None, 1).unwrap(), sample());
         let mut bad = link.clone();
         bad.pop();
         bad.push(if link.ends_with('A') { 'B' } else { 'A' });
@@ -327,7 +330,7 @@ mod tests {
     fn old_links_are_refused() {
         for f in ["s=1.abc.def", "s=2.abc.def", "s=2p.salt.abc.def"] {
             assert!(
-                open_link(&format!("https://maxgfr.github.io/otpx/#{f}"), None, 1)
+                open_link(&format!("https://otpx.maxgfr.fr/#{f}"), None, 1)
                     .unwrap_err()
                     .to_string()
                     .contains("older otpx"),

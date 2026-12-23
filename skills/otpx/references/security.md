@@ -16,7 +16,8 @@
   clipboard histories, and keeps them on this Mac (no Universal Clipboard); the web app cannot.
 - `otpx backup restore` of a snapshot from before a password change stops and says which password
   opens it: the user runs the `otpx import <snapshot>` it prints, in their own terminal.
-- The web app at maxgfr.github.io shares an origin with other sites of that
-  domain; it stores only ciphertext and locks after inactivity. `otpx web`
-  serves the same app from localhost for an isolated origin.
+- The web app at otpx.maxgfr.fr has an origin of its own; it stores only
+  ciphertext and locks after inactivity. `otpx web` serves the same app from
+  localhost. A passkey made at the old address (maxgfr.github.io/otpx) does not
+  work at the new one: unlock with the password, then add it again.
 - Lost password: `! otpx unlock --recovery`, then `! otpx passwd`.

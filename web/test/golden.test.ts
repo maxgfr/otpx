@@ -39,7 +39,7 @@ test('formats, QR and links from the same core', () => {
     JSON.parse(other.importBytes(new TextEncoder().encode(aegis), 'auto', 'pw2', Date.now(), 'd')).added,
   ).toBe(1);
   const id = (JSON.parse(v.entries()) as { id: string }[])[0]?.id ?? '';
-  const link = v.shareLink('https://maxgfr.github.io/otpx/', JSON.stringify([id]), Date.now() + 60_000, 'pp');
+  const link = v.shareLink('https://otpx.maxgfr.fr/', JSON.stringify([id]), Date.now() + 60_000, 'pp');
   expect(core.linkNeedsPassphrase(link)).toBe(true);
   expect(() => core.openLink(link, 'wrong', Date.now())).toThrow();
   expect((JSON.parse(core.openLink(link, 'pp', Date.now())) as { entries: unknown[] }).entries).toHaveLength(

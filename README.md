@@ -13,7 +13,7 @@ otpx code github --copy                     # copied, cleared after 20 s
 otpx                                        # the interactive view
 ```
 
-Web app: **https://maxgfr.github.io/otpx/** (same vault, same Rust core, works offline, installable).
+Web app: **https://otpx.maxgfr.fr/** (same vault, same Rust core, works offline, installable).
 Agent skill: `npx skills add maxgfr/otpx   # add -a <agent> to target one agent (e.g. -a codex)`
 
 ## What it does
@@ -93,8 +93,8 @@ In the web app: *Get my vault from GitHub*, or open the device link.
   clipboard histories and Universal Clipboard leave them out where the system allows it.
 - The web app has a strict Content Security Policy, Trusted Types, no third-party code and no
   server: it talks only to `api.github.com` when you set up sync. It is served from
-  `maxgfr.github.io`, an origin shared with other sites; it stores only ciphertext and locks
-  itself. `otpx web` serves the same app from localhost for an isolated origin.
+  `otpx.maxgfr.fr`, an origin of its own; it stores only ciphertext and locks itself.
+  `otpx web` serves the same app from localhost.
 
 Details and limits: [SECURITY.md](SECURITY.md).
 

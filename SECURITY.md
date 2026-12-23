@@ -121,8 +121,10 @@ label of the form `otpx/v3/<purpose>`. The Argon2id costs are constants of the f
   since a key in a file next to the vault would let a disk copy try every PIN.
 - **PIN (web app)**: the device key is encrypted by a non-extractable WebCrypto key in IndexedDB;
   tries are counted before they are made, across tabs. A script running on the same origin could
-  use that WebCrypto key and try PINs itself: on the shared `maxgfr.github.io` origin, prefer a
-  passkey or `otpx web`.
+  use that WebCrypto key and try PINs itself: a passkey has no such limit.
+- **Passkeys (web app)** belong to the address they were made at. One made when the app was at
+  `maxgfr.github.io/otpx` does not open the vault at `otpx.maxgfr.fr`: unlock with the password or
+  the recovery code, then add a passkey again.
 - Device slots survive rotations; removing one rotates the key.
 
 **Unlock cache (CLI).** `keychain-ttl` keeps the data key in the OS keychain for 15 minutes by
@@ -168,11 +170,13 @@ origin with Subresource Integrity, `connect-src` limited to `api.github.com` and
 code. It stores only the encrypted vault, a sealed blob of device settings and non-secret
 preferences in IndexedDB, locks after inactivity (5 minutes by default) and on demand.
 
-**Known limit of the hosted web app.** `maxgfr.github.io/otpx` shares its origin with other
-projects of `maxgfr.github.io`. A compromised page there could read this app's IndexedDB (the
-encrypted vault and, if a PIN is set, enough to try PINs) and, while the vault is open in the same
-browser, script it. Use `otpx web` (a localhost origin of its own) when that matters, or a browser
-profile reserved for otpx. The app only talks to `otpx web`'s local API when served from localhost.
+**Known limit of the hosted web app.** `otpx.maxgfr.fr` serves this app only. The app was at
+`maxgfr.github.io/otpx` before, an origin shared with other projects, and what a browser saved
+there stays there: a compromised page of `maxgfr.github.io` could still read that IndexedDB (the
+encrypted vault and, if a PIN was set, enough to try PINs). Once the vault opens at the new address,
+delete that copy from the window `otpx.maxgfr.fr/move.html` opens; do not clear the data of
+`maxgfr.github.io` in the browser, which would erase the other projects' too. `otpx web` serves the app from localhost, with
+no web host involved. The app only talks to `otpx web`'s local API when served from localhost.
 
 **Clipboard.** Codes (and recovery codes and links, after 60 s) copied by otpx are cleared after
 20 seconds (setting). The CLI and Chromium clear only if the clipboard still holds that text;

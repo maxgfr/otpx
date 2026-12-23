@@ -46,6 +46,9 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: python3 scripts/prepare_release.py "$RELEASE_VERSION"
       - run: scripts/build-web.sh
+      # For the published site only: `otpx web` embeds web/dist and never had another address.
+      - name: Add the page that brings the data saved at the old address
+        run: cp web/static/move.html web/dist/move.html
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

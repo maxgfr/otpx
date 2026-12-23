@@ -79,7 +79,7 @@ Run `otpx` alone in a terminal for the interactive view.";
                   and Steam accounts, imported from Google \
                   Authenticator, Microsoft Authenticator, Aegis, 2FAS, andOTP, Bitwarden or \
                   any otpauth:// QR code, synced through a private GitHub repo, a gist or a \
-                  folder, and opened the same way at https://maxgfr.github.io/otpx/.",
+                  folder, and opened the same way at https://otpx.maxgfr.fr/.",
     after_long_help = AFTER_HELP
 )]
 struct Cli {

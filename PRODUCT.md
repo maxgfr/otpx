@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-Vanilla TypeScript bundled with Bun (`Bun.build`), no UI framework. All OTP, crypto, merge, import/export, QR and share logic comes from the Rust core compiled to WebAssembly (`crates/otpx-wasm`); the TypeScript layer owns only the DOM, storage (IndexedDB), camera, WebAuthn and `fetch`. Deployed as static files to GitHub Pages at `https://maxgfr.github.io/otpx/`, and embedded in the `otpx` binary for `otpx web` (served on `127.0.0.1`).
+Vanilla TypeScript bundled with Bun (`Bun.build`), no UI framework. All OTP, crypto, merge, import/export, QR and share logic comes from the Rust core compiled to WebAssembly (`crates/otpx-wasm`); the TypeScript layer owns only the DOM, storage (IndexedDB), camera, WebAuthn and `fetch`. Deployed as static files to GitHub Pages at `https://otpx.maxgfr.fr/`, and embedded in the `otpx` binary for `otpx web` (served on `127.0.0.1`).
 
 ## Users
 
@@ -37,7 +37,7 @@ One Rust core runs the same code in the terminal, in the browser and in tests, s
 - Unlock: master password (Argon2id 64 MiB), recovery code, passkey PRF (biometrics), device-local PIN.
 - Sync: GitHub repository (Contents API), secret gist, local file, the local `otpx web` server; entry-level merge so nothing is lost.
 - Strict CSP via `<meta>` (no inline scripts or styles, no third-party origins except `api.github.com`), Trusted Types enforced: no `innerHTML`.
-- Shared origin: `maxgfr.github.io` also serves other projects; only ciphertext is persisted, and the app locks itself.
+- Own origin: `otpx.maxgfr.fr` serves this app only (up to version 0.4 it shared `maxgfr.github.io` with other projects); only ciphertext is persisted, and the app locks itself.
 - Terminology: *vault*, *account*, *code*, *remote*, *recovery code*, *share link*, *device link*.
 
 ## Brand Commitments

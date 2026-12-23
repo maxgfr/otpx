@@ -298,7 +298,7 @@ const en = {
   'settings.about.lead': 'otpx {version}. Same Rust core as the terminal app. Open source.',
   'settings.cli': 'Install the terminal app: `brew install maxgfr/tap/otpx`',
   'settings.origin':
-    'This page shares its origin with other sites of maxgfr.github.io. Only the encrypted vault is stored; for an isolated origin, run `otpx web`.',
+    'This page shares its address with no other site. Only the encrypted vault is stored here; `otpx web` serves the same app from your computer.',
   'settings.forget': 'Forget this browser',
   remove: 'Remove',
   save: 'Save',
@@ -626,7 +626,7 @@ const de: Record<Key, string> = {
   'settings.about.lead': 'otpx {version}. Derselbe Rust-Kern wie die Terminal-App. Open Source.',
   'settings.cli': 'Terminal-App installieren: `brew install maxgfr/tap/otpx`',
   'settings.origin':
-    'Diese Seite teilt ihren Ursprung mit anderen Websites von maxgfr.github.io. Gespeichert wird nur der verschlüsselte Tresor; für einen eigenen Ursprung starten Sie `otpx web`.',
+    'Diese Seite teilt ihre Adresse mit keiner anderen Website. Gespeichert wird hier nur der verschlüsselte Tresor; `otpx web` liefert dieselbe App von Ihrem Computer aus.',
   'settings.forget': 'Diesen Browser vergessen',
   remove: 'Entfernen',
   save: 'Speichern',

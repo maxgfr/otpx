@@ -1,9 +1,9 @@
 //! `otpx web`: the web app served from this machine.
 //!
-//! Its origin (`http://127.0.0.1:<port>`) is its own, unlike the GitHub Pages copy which
-//! shares `maxgfr.github.io` with other sites. With a token made for this run in the URL
-//! fragment, the page also reads and writes the local vault file through `/api/vault`
-//! (encrypted blobs only: the page decrypts with your password, like everywhere else).
+//! Its origin (`http://127.0.0.1:<port>`) is its own, as `otpx.maxgfr.fr` is for the GitHub
+//! Pages copy. With a token made for this run in the URL fragment, the page also reads and
+//! writes the local vault file through `/api/vault` (encrypted blobs only: the page decrypts
+//! with your password, like everywhere else).
 //!
 //! Every local user can read the arguments of a process, so the browser is not started with
 //! that URL but with a private file that redirects to it ([`Redirect`]).
@@ -46,7 +46,7 @@ impl Source {
         }
         Err(fail(
             exit::NOT_FOUND,
-            "this otpx build has no web app inside: use https://maxgfr.github.io/otpx/, or build it (scripts/build-web.sh) and pass --dir web/dist",
+            "this otpx build has no web app inside: use https://otpx.maxgfr.fr/, or build it (scripts/build-web.sh) and pass --dir web/dist",
         ))
     }
 

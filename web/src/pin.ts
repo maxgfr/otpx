@@ -3,8 +3,7 @@
 // here encrypted by a non-extractable WebCrypto key.
 //
 // Limit: a script running on this origin can use that WebCrypto key, so it could recover the
-// device key and try PINs. On the shared maxgfr.github.io origin prefer a passkey, or run
-// `otpx web` for an origin of its own.
+// device key and try PINs. A passkey has no such limit.
 
 import type { Backing } from './store';
 import { core, type Vault } from './wasm';

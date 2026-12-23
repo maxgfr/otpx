@@ -1,5 +1,5 @@
-// IndexedDB key-value store. Only ciphertext and non-secret preferences are written here:
-// the origin is shared with other sites of maxgfr.github.io.
+// IndexedDB key-value store. Only ciphertext and non-secret preferences are written here: what
+// was saved at the old address stays in an origin shared with other sites (maxgfr.github.io).
 
 const DB = 'otpx';
 const STORE = 'kv';
