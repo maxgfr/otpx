@@ -36,9 +36,14 @@ impl Store {
         self.vault().is_file()
     }
 
+    /// The lock file.
+    pub fn lock_file(&self) -> PathBuf {
+        self.dir.join("vault.lock")
+    }
+
     /// Takes the lock (waits for another otpx writing the vault).
     pub fn lock(&self) -> anyhow::Result<paths::Lock> {
-        paths::lock(&self.dir.join("vault.lock"))
+        paths::lock(&self.lock_file())
     }
 
     /// Reads the vault file.

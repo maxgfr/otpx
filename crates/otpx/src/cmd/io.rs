@@ -229,20 +229,59 @@ pub struct ExportArgs {
     queries: Vec<String>,
 }
 
+/// The format of an export, or `None` for the vault itself. Refuses what cannot be done as asked
+/// before the vault is opened, a password asked or a file written.
+fn check_export(a: &ExportArgs, ctx: &Ctx) -> anyhow::Result<Option<ExportFormat>> {
+    let usage = |m: String| Err(fail(exit::USAGE, m));
+    let fmt = if a.format == "otpx" {
+        None
+    } else if let Some(f) = ExportFormat::parse(&a.format) {
+        Some(f)
+    } else {
+        let names: Vec<&str> = ExportFormat::ALL.iter().map(|(n, _, _)| *n).collect();
+        return usage(format!(
+            "unknown format {:?} ({}, otpx)",
+            a.format,
+            names.join(", ")
+        ));
+    };
+    if a.qr && !matches!(fmt, Some(ExportFormat::Google | ExportFormat::Uris)) {
+        return usage("--qr works with --format google or uris".into());
+    }
+    if a.encrypt && fmt != Some(ExportFormat::Aegis) {
+        return usage(
+            "--encrypt is for --format aegis (use --format otpx for the vault itself)".into(),
+        );
+    }
+    if a.password_stdin && !a.encrypt {
+        return usage("--password-stdin is for --encrypt: nothing else has a password".into());
+    }
+    match [a.out.is_some(), a.stdout, a.qr]
+        .into_iter()
+        .filter(|on| *on)
+        .count()
+    {
+        0 => return usage("pass --out FILE (or --stdout, or --qr for google/uris)".into()),
+        1 => {}
+        _ => return usage("--out, --stdout and --qr exclude each other".into()),
+    }
+    if a.qr && !ui::interactive() {
+        return usage("--qr needs a terminal".into());
+    }
+    if let Some(p) = &a.out {
+        ctx.check_export(p)?;
+    }
+    Ok(fmt)
+}
+
 /// Exports accounts.
 pub fn export(a: ExportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
+    let fmt = check_export(&a, ctx)?;
     let s = session::open(ctx)?;
-    if a.format == "otpx" {
+    let Some(fmt) = fmt else {
         let json = s.vault.seal().map_err(core_failure)?.to_json();
         return write_out(ctx, &a, json.as_bytes(), "otpx", s.vault.data.entries.len());
-    }
-    let fmt = ExportFormat::parse(&a.format).ok_or_else(|| {
-        let names: Vec<&str> = ExportFormat::ALL.iter().map(|(n, _, _)| *n).collect();
-        fail(
-            exit::USAGE,
-            format!("unknown format {:?} ({}, otpx)", a.format, names.join(", ")),
-        )
-    })?;
+    };
     let mut entries: Vec<Entry> = if a.queries.is_empty() {
         s.vault.data.entries.clone()
     } else {
@@ -282,19 +321,12 @@ pub fn export(a: ExportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     if a.qr {
         let codes: Vec<String> = match fmt {
             ExportFormat::Google => formats::google::export(&entries).map_err(core_failure)?,
-            ExportFormat::Uris => entries.iter().map(otpx_core::uri::to_uri).collect(),
-            _ => return Err(fail(exit::USAGE, "--qr works with --format google or uris")),
+            _ => entries.iter().map(otpx_core::uri::to_uri).collect(),
         };
         let warned = count < entries.len() || !dropped.is_empty();
         return show_qr_sequence(ctx, &codes, warned);
     }
     let password = if a.encrypt {
-        if fmt != ExportFormat::Aegis {
-            return Err(fail(
-                exit::USAGE,
-                "--encrypt is for --format aegis (use --format otpx for the vault itself)",
-            ));
-        }
         Some(super::vault::new_password(
             a.password_stdin,
             "export password",
@@ -323,9 +355,9 @@ fn write_out(
     fmt: &str,
     n: usize,
 ) -> anyhow::Result<ExitCode> {
-    match (&a.out, a.stdout) {
-        (Some(p), _) => {
-            crate::paths::write_export(p, bytes)?;
+    match &a.out {
+        Some(p) => {
+            ctx.write_export(p, bytes)?;
             ctx.ui
                 .emit("exported", json!({ "format": fmt, "path": p, "count": n }));
             ctx.ui.say(&format!(
@@ -337,24 +369,15 @@ fn write_out(
                     .note("This file holds your secrets in clear: delete it once used.");
             }
         }
-        (None, true) => {
+        None => {
             use std::io::Write;
             std::io::stdout().write_all(bytes)?;
-        }
-        (None, false) => {
-            return Err(fail(
-                exit::USAGE,
-                "pass --out FILE (or --stdout, or --qr for google/uris)",
-            ));
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
 fn show_qr_sequence(ctx: &Ctx, codes: &[String], warned: bool) -> anyhow::Result<ExitCode> {
-    if !ui::interactive() {
-        return Err(fail(exit::USAGE, "--qr needs a terminal"));
-    }
     if warned {
         // The codes take the whole screen: let the warnings be read first.
         eprintln!("Press Enter to show the QR codes.");
@@ -434,11 +457,19 @@ pub struct QrArgs {
 
 /// Shows an account's QR code.
 pub fn qr(a: QrArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
+    if let Some(p) = &a.svg {
+        ctx.check_export(p)?;
+    } else if ctx.ui.is_json() {
+        return Err(fail(
+            exit::USAGE,
+            "a QR code is for a screen: pass --svg PATH with --json",
+        ));
+    }
     let s = session::open(ctx)?;
     let e = resolve(&s.vault.data, &a.query)?;
     let uri = otpx_core::uri::to_uri(e);
     if let Some(p) = &a.svg {
-        crate::paths::write_export(
+        ctx.write_export(
             p,
             otpx_core::qr::svg(&uri).map_err(core_failure)?.as_bytes(),
         )?;
@@ -448,12 +479,6 @@ pub fn qr(a: QrArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             p.display()
         ));
         return Ok(ExitCode::SUCCESS);
-    }
-    if ctx.ui.is_json() {
-        return Err(fail(
-            exit::USAGE,
-            "a QR code is for a screen: pass --svg PATH with --json",
-        ));
     }
     println!("{}", otpx_core::qr::terminal(&uri).map_err(core_failure)?);
     println!("{}", ui::clean(&e.label()));

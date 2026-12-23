@@ -14,10 +14,13 @@ pub struct Folder {
 impl Folder {
     /// The remote at `dir`.
     pub fn new(dir: &Path) -> Folder {
-        Folder {
-            file: dir.join("vault.otpx"),
-        }
+        Folder { file: file_in(dir) }
     }
+}
+
+/// The vault in the folder `dir`.
+pub fn file_in(dir: &Path) -> PathBuf {
+    dir.join("vault.otpx")
 }
 
 fn version(content: &str) -> Version {

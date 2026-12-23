@@ -264,6 +264,7 @@ fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             )
         }
         SetupKind::Folder { path } => {
+            ctx.check_folder(path)?;
             if !path.is_dir() {
                 std::fs::create_dir_all(path)
                     .map_err(|e| fail(exit::USAGE, format!("{}: {e}", path.display())))?;

@@ -73,6 +73,9 @@ pub fn token(ctx: &Ctx, remote: &Remote) -> anyhow::Result<String> {
 
 /// The backend of a remote.
 pub fn backend(ctx: &Ctx, remote: &Remote) -> anyhow::Result<Box<dyn Backend>> {
+    if let RemoteKind::Folder { path } = &remote.kind {
+        ctx.check_folder(path)?;
+    }
     let token = if remote.needs_token() {
         token(ctx, remote)?
     } else {

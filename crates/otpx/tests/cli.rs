@@ -1012,6 +1012,133 @@ fn a_copied_code_can_be_pasted_then_goes() {
     assert!(next.wait().unwrap().success());
 }
 
+/// Every name of this device's own files an export could be sent to.
+fn own_places(d: &Device, cloud: &Path) -> Vec<PathBuf> {
+    let (data, cfg) = (d.dir.join("data"), d.dir.join("cfg"));
+    let snapshot = std::fs::read_dir(data.join("backups"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut v = vec![
+        data.join("vault.otpx"),
+        data.join("../data/vault.otpx"),
+        data.join("vault.lock"),
+        data.join("VAULT.LOCK"),
+        data.join("backups/new.txt"),
+        snapshot,
+        cfg.join("config.json"),
+        cfg.join("config.lock"),
+        cfg.join("secrets.json"),
+        cloud.join("vault.otpx"),
+    ];
+    if cfg!(any(target_os = "macos", windows)) {
+        v.push(data.join("Vault.OTPX"));
+        v.push(data.join("Backups/x"));
+        v.push(cfg.join("Config.json"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&data, d.dir.join("link-dir")).unwrap();
+        symlink(data.join("vault.otpx"), d.dir.join("link-file")).unwrap();
+        v.push(d.dir.join("link-dir/vault.otpx"));
+        v.push(d.dir.join("link-file"));
+    }
+    v
+}
+
+#[test]
+fn an_export_never_replaces_otpx_own_files() {
+    let t = tempfile::tempdir().unwrap();
+    let cloud = t.path().join("cloud");
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH]);
+    d.ok(&["sync", "setup", "folder", cloud.to_str().unwrap()]);
+    let key = d.ok(&["id"]);
+    // A file that was not there is not made either.
+    let state = || {
+        let mut all = Vec::new();
+        for dir in [
+            d.dir.join("data"),
+            d.dir.join("data/backups"),
+            d.dir.join("cfg"),
+            cloud.clone(),
+        ] {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                all.push((p.clone(), std::fs::read(&p).unwrap_or_default()));
+            }
+        }
+        all.sort();
+        all
+    };
+    let places = own_places(&d, &cloud);
+    let before = state();
+    let refused = |out: Output, p: &str| {
+        assert_eq!(
+            code(&out),
+            2,
+            "{p}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("own files"),
+            "{p}"
+        );
+        assert!(state() == before, "{p} changed something");
+    };
+    for p in &places {
+        let p = p.to_str().unwrap();
+        for fmt in ["uris", "otpx"] {
+            refused(d.run(&["export", "-f", fmt, "-o", p]), p);
+        }
+        refused(d.run(&["qr", "github", "--svg", p]), p);
+        refused(
+            d.run(&["share", "box", "github", "--to", key.trim(), "-o", p]),
+            p,
+        );
+    }
+    // From inside the directory, and before the vault is even unlocked.
+    d.ok(&["lock"]);
+    let out = d
+        .cmd()
+        .current_dir(d.dir.join("data"))
+        .args(["export", "-f", "uris", "-o", "vault.otpx"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 2);
+    assert!(
+        d.stdin(&["unlock", "--password-stdin"], &format!("{PW}\n"))
+            .status
+            .success()
+    );
+    assert_eq!(d.labels(), vec!["GitHub (me)"]);
+    // Next to them is fine.
+    let near = d.dir.join("data/export.txt");
+    d.ok(&["export", "-f", "uris", "-o", near.to_str().unwrap()]);
+    assert!(near.is_file());
+}
+
+#[test]
+fn a_folder_remote_is_never_the_vault_itself() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH]);
+    let data = d.dir.join("data");
+    let vault = std::fs::read(data.join("vault.otpx")).unwrap();
+    for own in [data.clone(), data.join("../data"), data.join("backups/x")] {
+        let out = d.run(&["sync", "setup", "folder", own.to_str().unwrap()]);
+        assert_eq!(code(&out), 2, "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    assert!(!data.join("backups/x").exists());
+    assert!(d.json(&["sync", "ls"]).is_empty());
+    assert_eq!(std::fs::read(data.join("vault.otpx")).unwrap(), vault);
+}
+
 #[test]
 fn an_export_that_would_be_empty_is_not_written() {
     let t = tempfile::tempdir().unwrap();

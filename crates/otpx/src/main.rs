@@ -14,7 +14,7 @@ mod ui;
 mod web;
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -272,6 +272,65 @@ impl Ctx {
     /// This device's secrets.
     pub fn secrets(&self) -> Secrets {
         Secrets::new(&self.config_dir)
+    }
+
+    /// This device's own files: the vault, its snapshots and locks, the configuration.
+    fn own_files(&self) -> paths::Mine {
+        let mut files = vec![
+            self.store.vault(),
+            self.store.lock_file(),
+            Config::path(&self.config_dir),
+            config::lock_file(&self.config_dir),
+            secrets::file(&self.config_dir),
+        ];
+        files.extend(
+            self.store
+                .snapshots()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.0),
+        );
+        paths::Mine {
+            files,
+            dirs: vec![self.store.backups()],
+        }
+    }
+
+    /// Everything an export may not replace: this device's files, and the vault of the folders it
+    /// syncs with.
+    fn not_for_exports(&self) -> paths::Mine {
+        let mut mine = self.own_files();
+        for r in &self.config.borrow().remotes {
+            if let config::RemoteKind::Folder { path } = &r.kind {
+                mine.files.push(sync::folder::file_in(path));
+            }
+        }
+        mine
+    }
+
+    /// Refuses a destination of an export before anything is read or asked.
+    pub fn check_export(&self, path: &Path) -> anyhow::Result<()> {
+        self.not_for_exports().check(path)
+    }
+
+    /// Writes an export ([`paths::write_export`]).
+    pub fn write_export(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+        paths::write_export(path, bytes, &self.not_for_exports())
+    }
+
+    /// Refuses a folder to sync with whose vault would be this device's own one: a sync writes
+    /// there without a snapshot.
+    pub fn check_folder(&self, dir: &Path) -> anyhow::Result<()> {
+        if self.own_files().holds(&sync::folder::file_in(dir)) {
+            return Err(fail(
+                exit::USAGE,
+                format!(
+                    "{} is where this device keeps its own vault: sync with another folder",
+                    dir.display()
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Whether changes may sync automatically.

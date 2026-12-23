@@ -132,6 +132,10 @@ key derived from the data key (web app).
 targets before anything is applied, never replace an existing remote of the same name, and are
 refused when the remote holds another vault than the device's.
 
+**Files otpx writes.** An export, a QR code or a share file never replaces the vault, a snapshot, a
+lock file, the configuration, the secrets file or the vault of a folder remote, under any name of
+these files (links, relative paths, letter case). These files are written atomically, mode 0600.
+
 **Untrusted input.** Imported backups and vault files are attacker-controlled: scrypt (Aegis
 ≤ 2^18, totp-cli's age ≤ 2^18, or ≤ 2^20, 1 GiB, with `otpx import --allow-costly`), PBKDF2 (≤ 1 M iterations), image size (≤ 8192 px, 256 MiB),
 Google transfer batches (≤ 100 codes) and the password slots tried per unlock are bounded. Vault

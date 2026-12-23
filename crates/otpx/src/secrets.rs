@@ -21,6 +21,11 @@ pub struct Secrets {
     file: Option<PathBuf>,
 }
 
+/// The secrets of the config directory `dir` when there is no keychain.
+pub fn file(dir: &Path) -> PathBuf {
+    dir.join("secrets.json")
+}
+
 fn keychain_wanted() -> bool {
     !matches!(
         std::env::var("OTPX_KEYCHAIN").as_deref(),
@@ -54,12 +59,11 @@ impl Secrets {
         let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
         let digest = otpx_core::crypto::sha256(canon.to_string_lossy().as_bytes());
         let scope = data_encoding::HEXLOWER.encode(&digest[..6]);
-        let file = if keychain_wanted() && init_store() {
-            None
-        } else {
-            Some(dir.join("secrets.json"))
-        };
-        Secrets { scope, file }
+        let in_keychain = keychain_wanted() && init_store();
+        Secrets {
+            scope,
+            file: (!in_keychain).then(|| file(dir)),
+        }
     }
 
     /// `keychain` or `file`.

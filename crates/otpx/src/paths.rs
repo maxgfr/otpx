@@ -89,32 +89,104 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    replace(dir, &format!(".{name}"), path, bytes)?;
+    replace(dir, &format!(".{name}"), path, bytes, || anyhow::Ok(()))?;
     if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();
     }
     Ok(())
 }
 
-/// Writes a shared file (an export the user asked for): atomic, mode 0600 too, since every
-/// export holds secrets.
-pub fn write_export(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let dir = path
-        .parent()
+fn dir_of(path: &Path) -> &Path {
+    path.parent()
         .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+        .unwrap_or(Path::new("."))
+}
+
+/// Writes a file the user asked for (an export): atomic, mode 0600 too, since every export holds
+/// secrets. Never over one of the `mine` files.
+pub fn write_export(path: &Path, bytes: &[u8], mine: &Mine) -> anyhow::Result<()> {
+    let dir = dir_of(path);
     if !dir.is_dir() {
         return Err(fail(
             exit::USAGE,
             format!("{} is not a directory", dir.display()),
         ));
     }
-    replace(dir, ".otpx-export", path, bytes)
+    replace(dir, ".otpx-export", path, bytes, || mine.check(path))
 }
 
-/// Writes a new file in `dir`, then renames it to `path`. Whatever fails, the new file does not
-/// stay behind: it may hold secrets in clear.
-fn replace(dir: &Path, prefix: &str, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+/// The files otpx itself lives on. An export over one of them would destroy the vault or what
+/// brings it back.
+#[derive(Debug, Default)]
+pub struct Mine {
+    /// Files, there or not.
+    pub files: Vec<PathBuf>,
+    /// Directories nothing may be written in.
+    pub dirs: Vec<PathBuf>,
+}
+
+/// What tells two existing files apart, whatever their names and the links to them.
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok()
+}
+
+/// Whether two paths are the same existing file or directory.
+fn same_file(a: &Path, b: &Path) -> bool {
+    identity(a).is_some_and(|i| Some(i) == identity(b))
+}
+
+/// Whether two paths are the same file, or would be: same directory, and names a file system
+/// that ignores case takes for one.
+fn same_place(a: &Path, b: &Path) -> bool {
+    let fold = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().to_uppercase().to_lowercase())
+    };
+    same_file(a, b) || (fold(a) == fold(b) && same_file(dir_of(a), dir_of(b)))
+}
+
+impl Mine {
+    /// Whether `path` is one of these files, or in one of these directories, through any link or
+    /// spelling.
+    pub fn holds(&self, path: &Path) -> bool {
+        let dir = dir_of(path);
+        let real = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+        let inside =
+            |d: &PathBuf| same_place(path, d) || real.ancestors().any(|above| same_file(above, d));
+        self.files.iter().any(|f| same_place(path, f)) || self.dirs.iter().any(inside)
+    }
+
+    /// Refuses `path` as the destination of an export when [`Mine::holds`] it.
+    pub fn check(&self, path: &Path) -> anyhow::Result<()> {
+        if self.holds(path) {
+            return Err(fail(
+                exit::USAGE,
+                format!(
+                    "{} is one of otpx's own files (vault, snapshots, lock or configuration): choose another file",
+                    path.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Writes a new file in `dir`, then renames it to `path` if `ready` agrees. Whatever fails, the
+/// new file does not stay behind: it may hold secrets in clear.
+fn replace<E: From<anyhow::Error>>(
+    dir: &Path,
+    prefix: &str,
+    path: &Path,
+    bytes: &[u8],
+    ready: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
     let tmp = dir.join(format!("{prefix}.{}.tmp", std::process::id()));
     // Left by a killed process; created anew, so a link planted in a shared directory is
     // never followed.
@@ -128,12 +200,20 @@ fn replace(dir: &Path, prefix: &str, path: &Path, bytes: &[u8]) -> anyhow::Resul
     }
     let mut f = opts
         .open(&tmp)
-        .with_context(|| format!("creating {}", tmp.display()))?;
+        .with_context(|| format!("creating {}", tmp.display()))
+        .map_err(E::from)?;
+    let writing = || format!("writing {}", path.display());
     let done = f
         .write_all(bytes)
         .and_then(|()| f.sync_all())
-        .and_then(|()| std::fs::rename(&tmp, path))
-        .with_context(|| format!("writing {}", path.display()));
+        .with_context(writing)
+        .map_err(E::from)
+        .and_then(|()| ready())
+        .and_then(|()| {
+            std::fs::rename(&tmp, path)
+                .with_context(writing)
+                .map_err(E::from)
+        });
     if done.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
@@ -236,8 +316,54 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("out");
         std::fs::create_dir(&target).unwrap();
-        assert!(write_export(&target, b"secret").is_err());
+        assert!(write_export(&target, b"secret", &Mine::default()).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn own_files_are_recognized_under_every_name() {
+        use std::os::unix::fs::symlink;
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("data");
+        std::fs::create_dir_all(dir.join("backups").join("sub")).unwrap();
+        let vault = dir.join("vault.otpx");
+        std::fs::write(&vault, "v").unwrap();
+        let mine = Mine {
+            // The lock file and the dangling link are not there yet.
+            files: vec![vault.clone(), dir.join("vault.lock")],
+            dirs: vec![dir.join("backups")],
+        };
+        symlink(&dir, t.path().join("dir-link")).unwrap();
+        symlink(&vault, t.path().join("file-link")).unwrap();
+        symlink(dir.join("backups"), t.path().join("backups-link")).unwrap();
+        std::fs::hard_link(&vault, t.path().join("hard-link")).unwrap();
+        for own in [
+            "data/vault.otpx",
+            "data/VAULT.otpx",
+            "data/../data/./vault.otpx",
+            "data/backups/sub/../../vault.otpx",
+            "dir-link/vault.otpx",
+            "dir-link/Vault.Lock",
+            "data/vault.lock",
+            "file-link",
+            "hard-link",
+            "data/backups/new",
+            "data/backups/sub/new",
+            "backups-link/new",
+            "dir-link/backups/vault-1.otpx",
+        ] {
+            assert!(mine.check(&t.path().join(own)).is_err(), "{own}");
+        }
+        for other in ["data/export.txt", "vault.otpx", "vault.lock", "backups"] {
+            mine.check(&t.path().join(other)).unwrap();
+        }
+        // The vault itself is a link (a dotfiles folder): the file behind it is the vault too.
+        let real = t.path().join("dotfiles");
+        std::fs::rename(&vault, &real).unwrap();
+        symlink(&real, &vault).unwrap();
+        assert!(mine.check(&real).is_err());
+        assert!(mine.check(&vault).is_err());
     }
 
     #[cfg(unix)]
@@ -247,7 +373,7 @@ mod tests {
         let spy = dir.path().join("spy");
         let tmp = format!(".otpx-export.{}.tmp", std::process::id());
         std::os::unix::fs::symlink(&spy, dir.path().join(tmp)).unwrap();
-        write_export(&dir.path().join("out"), b"secret").unwrap();
+        write_export(&dir.path().join("out"), b"secret", &Mine::default()).unwrap();
         assert!(!spy.exists());
         assert_eq!(std::fs::read(dir.path().join("out")).unwrap(), b"secret");
     }

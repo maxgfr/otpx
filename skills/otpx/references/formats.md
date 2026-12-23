@@ -32,5 +32,8 @@ Tags and notes: `otpx`, `aegis` and `csv` keep both. `andotp` drops notes, `bitw
 drops tags, `2fas`, `uris`, `google` and `paper` drop both. The export warns first and names the
 accounts concerned: pass that on to the user.
 
+An export that would hold no account is not written (exit 4, or 2 when Google Authenticator can
+take none of them), and none can replace a file of otpx itself (exit 2).
+
 Everything except `otpx` and `aegis --encrypt` holds secrets in clear: tell the
 user to delete the file after use. Prefer `--out` to `--stdout`.

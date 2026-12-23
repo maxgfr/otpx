@@ -8,7 +8,7 @@ use otpx_core::share::{self, Share};
 use serde_json::json;
 
 use super::{entry_json, resolve};
-use crate::config::Remote;
+use crate::config::{Remote, RemoteKind};
 use crate::session::{self, read_secret};
 use crate::{Ctx, core_failure, exit, fail, now_ms, parse_duration, ui};
 
@@ -100,6 +100,9 @@ pub fn share(a: ShareArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             }
         }
         ShareCmd::Box { queries, to, out } => {
+            if let Some(p) = &out {
+                ctx.check_export(p)?;
+            }
             let s = session::open(ctx)?;
             let entries = pick(&s.vault.data, &queries)?;
             let keys = to
@@ -111,7 +114,7 @@ pub fn share(a: ShareArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                 share::box_encrypt(&recips, &Share::accounts(&entries, 0)).map_err(core_failure)?;
             match out {
                 Some(p) => {
-                    crate::paths::write_export(&p, text.as_bytes())?;
+                    ctx.write_export(&p, text.as_bytes())?;
                     ctx.ui
                         .emit("share_box", json!({ "path": p, "count": entries.len() }));
                     ctx.ui.say(&format!(
@@ -297,6 +300,9 @@ fn receive_device(ctx: &Ctx, device: &serde_json::Value, yes: bool) -> anyhow::R
     // Every remote must hold this device's vault (or, on a new device, the same vault).
     let mut seen: Option<String> = ctx.store.read()?.map(|(f, _)| f.id);
     for r in &setup.remotes {
+        if let RemoteKind::Folder { path } = &r.kind {
+            ctx.check_folder(path)?;
+        }
         let backend = crate::sync::backend_with(r, token_of(&r.name));
         match backend.fetch()? {
             Some((content, _)) => {

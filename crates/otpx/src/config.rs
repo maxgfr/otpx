@@ -173,9 +173,14 @@ fn hostname() -> String {
         .unwrap_or_else(|| "this device".to_owned())
 }
 
+/// The lock file of the config directory.
+pub fn lock_file(dir: &Path) -> PathBuf {
+    dir.join("config.lock")
+}
+
 /// Taken around every change of the files in the config directory (read, change, write).
 pub fn lock(dir: &Path) -> anyhow::Result<paths::Lock> {
-    paths::lock(&dir.join("config.lock"))
+    paths::lock(&lock_file(dir))
 }
 
 impl Config {
