@@ -485,11 +485,12 @@ pub fn qr(a: QrArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
 }
 
 /// Brings the accounts back as they were in `old` (those matching `only`, or all of them, then
-/// the ones it does not have go). Returns the number of changes.
+/// the `known` ones it does not have go). Returns the number of changes.
 fn restore(
     data: &mut VaultData,
     device: &str,
     old: &VaultData,
+    known: &[String],
     only: Option<&str>,
 ) -> anyhow::Result<usize> {
     let mut changes = 0;
@@ -506,7 +507,7 @@ fn restore(
         let extra: Vec<String> = data
             .entries
             .iter()
-            .filter(|e| !old.entries.iter().any(|o| o.id == e.id))
+            .filter(|e| known.contains(&e.id) && !old.entries.iter().any(|o| o.id == e.id))
             .map(|e| e.id.clone())
             .collect();
         for id in extra {
@@ -585,6 +586,9 @@ pub fn backup(a: BackupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                 return Err(fail(exit::AUTH, other_key(&file, &s.vault, &path)));
             }
             let old = file.unlock_dek(s.vault.dek()).map_err(core_failure)?;
+            // What the user agrees to undo. An account that arrives while the question is asked
+            // (another otpx, a sync) is not part of it.
+            let known: Vec<String> = s.vault.data.entries.iter().map(|e| e.id.clone()).collect();
             if !yes
                 && !ctx
                     .ui
@@ -593,7 +597,7 @@ pub fn backup(a: BackupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                 return Err(fail(exit::USAGE, "cancelled"));
             }
             let changes = session::change(ctx, &mut s, |data, device| {
-                restore(data, device, &old.data, only.as_deref())
+                restore(data, device, &old.data, &known, only.as_deref())
             })?;
             ctx.ui.emit("restored", json!({ "changes": changes }));
             ctx.ui.say(&format!(

@@ -629,6 +629,39 @@ fn restoring_a_snapshot_brings_back_edited_fields() {
 }
 
 #[test]
+fn a_restore_keeps_an_account_added_after_it_started() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH]);
+    let snap = t.path().join("snap.otpx");
+    d.ok(&["export", "-f", "otpx", "-o", snap.to_str().unwrap()]);
+    d.ok(&["add", AWS]);
+    // Another otpx has the lock and adds an account, once the restore has read the vault.
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(d.dir.join("data/vault.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let restore = waiting(&d, &["backup", "restore", snap.to_str().unwrap(), "--yes"]);
+    let path = d.dir.join("data/vault.otpx");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut other = otpx_core::vault::VaultFile::parse(&text)
+        .unwrap()
+        .unlock_password(PW)
+        .unwrap();
+    let mail = otpx_core::Entry::new("Mail", "x", b"12345678901234567890".to_vec());
+    let now = other.data.max_stamp().t + 1;
+    other.data.add(mail, now, "b").unwrap();
+    std::fs::write(&path, other.seal().unwrap().to_json()).unwrap();
+    drop(lock);
+    let out = finish(restore, "");
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    // The one that was there when it started goes, as asked.
+    assert_eq!(d.labels(), vec!["GitHub (me)", "Mail (x)"]);
+}
+
+#[test]
 fn a_snapshot_from_before_a_password_change_names_the_password_it_needs() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");
@@ -1218,6 +1251,11 @@ fn waiting_init(d: &Device, force: bool) -> std::process::Child {
     if force {
         args.push("--force");
     }
+    waiting(d, &args)
+}
+
+/// Starts otpx and gives it the time to get where it waits (for its input, or a lock).
+fn waiting(d: &Device, args: &[&str]) -> std::process::Child {
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_otpx"))
         .env_clear()
         .env("HOME", &d.dir)
