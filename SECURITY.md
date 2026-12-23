@@ -95,8 +95,10 @@ label of the form `otpx/v3/<purpose>`. The Argon2id costs are constants of the f
   you did not add. After changing a leaked password, sync every device you use.
 - A rotation retires copies under the old key: an entry another device pushed in the seconds
   between otpx's sync and the rotation comes back only when that device syncs again.
-- Gists have no conditional write: otpx merges the one revision its write replaced; two writes in
-  that instant could still overwrite one of them (GitHub repositories do not have this limit).
+- Gists have no conditional write: a write can replace one that otpx has not read. otpx then
+  merges every revision written since the one it started from, and a sync that cannot read them
+  fails and looks again the next time. A device that never syncs again after such a failure leaves
+  the change it replaced in the gist's history only (GitHub repositories do not have this limit).
 - Used HOTP codes are remembered for an account that is deleted, for 3 years like its deletion. An
   otpx before this rule does not record it: an account deleted there and imported again can repeat
   codes.
@@ -127,8 +129,8 @@ drops the cache. A key rotated elsewhere makes the cache useless; otpx then asks
 fails its MAC, is refused. A remote can withhold updates or serve an older copy: entries merge by
 timestamp, and what it hides comes back from the next device that syncs. Deletions are remembered
 for 3 years: a device offline longer than that can bring a deleted account back. GitHub writes are
-conditional on the file's sha; gists have no conditional write, so otpx checks the revision it
-replaced and merges it again. GitHub tokens are stored in the keychain (CLI) or encrypted with a
+conditional on the file's sha; gists have no conditional write, so otpx merges what its write
+replaced (see above). GitHub tokens are stored in the keychain (CLI) or encrypted with a
 key derived from the data key (web app).
 
 **Device links** (`otpx link`) carry remotes and tokens: they always need a passphrase, show their

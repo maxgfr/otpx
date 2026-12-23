@@ -4,12 +4,33 @@
 import { core, type Vault } from './wasm';
 
 export type Fetched = { content: string; version: string } | null;
-/** `lost`: the write landed but replaced a version written meanwhile (gists): merge it, push again. */
-export type Pushed = { version: string; lost?: string } | 'conflict';
+export type Pushed = { version: string } | 'conflict';
 
 export interface Backend {
   fetch(): Promise<Fetched>;
   push(content: string, base: string | null, message: string): Promise<Pushed>;
+  /** Only without conditional writes (gists): a push may replace a version nobody read. */
+  history?: {
+    /** The current version, whether it has the vault file or not. */
+    current(): Promise<string>;
+    /** The versions written after `base`, oldest first. */
+    since(base: string): Promise<string[]>;
+    /** The vault file at a version, null when it had none. */
+    at(version: string): Promise<string | null>;
+  };
+}
+
+/** Keeps the version a push started from until what it replaced is merged, even when the page
+ *  closes in between: `save` is called before the push, then with nothing once all is merged. */
+export interface Unverified {
+  since: string | undefined;
+  save(since?: string): Promise<void>;
+}
+
+/** Runs `fn` alone among the tabs of this browser. */
+export async function alone<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  const locks = (globalThis.navigator as (Navigator & { locks?: LockManager }) | undefined)?.locks;
+  return locks ? locks.request(name, fn) : fn();
 }
 
 export type RemoteConfig =
@@ -31,6 +52,8 @@ export type RemoteConfig =
       token: string;
       lastSync: number;
       seenKey?: string;
+      /** What a write of this browser replaced is not merged yet (see `Unverified`). */
+      unverified?: string;
     }
   | { kind: 'local'; name: string; token: string; lastSync: number; seenKey?: string }
   | { kind: 'file'; name: string; lastSync: number; seenKey?: string };
@@ -72,6 +95,7 @@ async function gh(token: string, url: string, init: RequestInit = {}): Promise<R
         Authorization: `Bearer ${token}`,
         'X-GitHub-Api-Version': '2022-11-28',
         ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init.headers as Record<string, string> | undefined),
       },
     });
   } catch {
@@ -123,6 +147,8 @@ export function githubRepo(token: string, repo: string, path: string, branch: st
         const raw = await gh(token, branch ? `${url}?ref=${encodeURIComponent(branch)}` : url, {
           headers: { Accept: 'application/vnd.github.raw+json' },
         });
+        // An error page is not the vault.
+        if (!raw.ok) throw await failure(repo, raw);
         content = await raw.text();
       }
       return { content, version: v.sha };
@@ -140,25 +166,39 @@ export function githubRepo(token: string, repo: string, path: string, branch: st
   };
 }
 
+interface Gist {
+  /** Newest first. */
+  history: { version: string }[];
+  files: Record<string, { content?: string; truncated?: boolean; raw_url?: string } | null>;
+}
+
 export function gist(token: string, id: string, file: string, api = API): Backend {
-  const read = async () => {
-    const r = await gh(token, `${api}/gists/${id}`);
+  const get = async <T>(path = ''): Promise<T> => {
+    const r = await gh(token, `${api}/gists/${id}${path}`);
     if (!r.ok) throw await failure(`gist ${id}`, r);
-    return (await r.json()) as {
-      history: { version: string }[];
-      files: Record<string, { content?: string; truncated?: boolean; raw_url?: string } | null>;
-    };
+    return (await r.json()) as T;
+  };
+  const read = (revision = '') => get<Gist>(revision && `/${encodeURIComponent(revision)}`);
+  const contentOf = async (v: Gist): Promise<string | null> => {
+    const f = v.files[file];
+    if (!f) return null;
+    if (f.truncated) {
+      const raw = await fetch(f.raw_url ?? '').catch(() => null);
+      if (!raw?.ok) throw new SyncError(`gist ${id}: cannot read ${file}`, raw?.status ?? 0);
+      return raw.text();
+    }
+    if (typeof f.content !== 'string') throw new SyncError(`gist ${id}: ${file} came without its content`);
+    return f.content;
   };
   return {
     async fetch() {
       const v = await read();
-      const f = v.files[file];
-      if (!f) return null;
-      let content = f.content ?? '';
-      if (f.truncated && f.raw_url) content = await (await fetch(f.raw_url)).text();
-      return { content, version: v.history[0]?.version ?? '' };
+      const content = await contentOf(v);
+      return content === null ? null : { content, version: v.history[0]?.version ?? '' };
     },
     async push(content, base) {
+      // No conditional write on gists: check the revision right before writing. What still gets
+      // in between is found in the history.
       const v = await read();
       const current = v.history[0]?.version ?? '';
       if ((base === null && v.files[file]) || (base !== null && base !== current)) return 'conflict';
@@ -167,20 +207,25 @@ export function gist(token: string, id: string, file: string, api = API): Backen
         body: JSON.stringify({ files: { [file]: { content } } }),
       });
       if (!r.ok) throw await failure(`gist ${id}`, r);
-      const after = (await r.json()) as { history: { version: string }[] };
-      const version = after.history[0]?.version ?? '';
-      // No conditional write on gists: if another write landed between our check and our
-      // PATCH, our parent is not the version we merged. Hand it back to be merged.
-      const parent = after.history[1]?.version;
-      if (base !== null && parent && parent !== base) {
-        const prev = await gh(token, `${api}/gists/${id}/${parent}`);
-        if (prev.ok) {
-          const pv = (await prev.json()) as { files: Record<string, { content?: string } | null> };
-          const lost = pv.files[file]?.content;
-          if (lost) return { version, lost };
+      const after = (await r.json()) as Gist;
+      // Another write right after this one may be the current revision already.
+      const ours = after.files[file]?.content === content;
+      return { version: ours ? (after.history[0]?.version ?? '') : '' };
+    },
+    history: {
+      current: async () => (await read()).history[0]?.version ?? '',
+      async since(base) {
+        const newer = (await read()).history.map((x) => x.version);
+        // The gist itself lists its last revisions only.
+        for (let page = 1; page <= 10 && newer.length && !newer.includes(base); page++) {
+          const more = await get<{ version: string }[]>(`/commits?per_page=100&page=${page}`);
+          for (const x of more) if (!newer.includes(x.version)) newer.push(x.version);
+          if (more.length < 100) break;
         }
-      }
-      return { version };
+        const i = newer.indexOf(base);
+        return (i < 0 ? newer : newer.slice(0, i)).reverse();
+      },
+      at: async (version) => contentOf(await read(version)),
     },
   };
 }
@@ -241,14 +286,29 @@ export function fileHandle(handle: FileSystemFileHandle, held = false): Backend 
       }
       return { content: text, version: digest(text) };
     },
-    async push(content, base) {
-      const text = await (await handle.getFile()).text();
-      const current = text.trim() ? digest(text) : null;
-      if (current !== base) return 'conflict';
-      const w = await handle.createWritable();
-      await w.write(content);
-      await w.close();
-      return { version: digest(content) };
+    push(content, base) {
+      const current = async () => {
+        const text = await (await handle.getFile()).text();
+        return text.trim() ? digest(text) : null;
+      };
+      return alone('otpx-file', async () => {
+        if ((await current()) !== base) return 'conflict';
+        // The file changes on close: what another program wrote meanwhile is not replaced.
+        const w = await handle.createWritable();
+        try {
+          await w.write(content);
+          if ((await current()) !== base) {
+            await w.abort();
+            return 'conflict';
+          }
+        } catch (e) {
+          await w.abort().catch(() => undefined);
+          throw e;
+        }
+        await w.close();
+        const version = digest(content);
+        return (await current()) === version ? { version } : 'conflict';
+      });
     },
   };
 }
@@ -271,35 +331,83 @@ function absorbRemote(
   }
 }
 
-/** Syncs `vault` with one backend: fetch, merge, write back only if unchanged meanwhile.
+/** What one sync did. */
+function outcome(pulled: boolean, pushed: boolean): Outcome {
+  if (pulled) return pushed ? 'merged' : 'pulled';
+  return pushed ? 'pushed' : 'up';
+}
+
+/** Syncs `vault` with one backend: fetch, merge, write back only if unchanged meanwhile. Where
+ *  writes are not conditional, what each write replaced is merged before the sync succeeds.
  *  Throws `key-changed` (with the remote file) when the vault was re-keyed elsewhere. */
 export async function syncOne(
   vault: Vault,
   backend: Backend,
   device: string,
   now = Date.now,
+  unverified?: Unverified,
 ): Promise<Outcome> {
   let pulled = false;
+  let pushed = false;
+  let unseen = false;
+  // Another device's write was merged since the last push: it has to go up again.
+  let others = false;
+  let since = backend.history ? unverified?.since : undefined;
+  /** What this sync wrote last, and the versions that are merged or its own. */
+  let ours: { version: string; content: string } | null = null;
+  const known = new Set<string>();
   for (let attempt = 0; attempt < 6; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 150 * attempt));
+    if (backend.history && since !== undefined) {
+      let seen = false;
+      for (const v of await backend.history.since(since)) {
+        const content = known.has(v) ? null : await backend.history.at(v);
+        if (content !== null && content === ours?.content) {
+          seen = true;
+        } else if (content !== null) {
+          others = true;
+          if (absorbRemote(vault, content, now).changed) pulled = true;
+        }
+        if (v === ours?.version) seen = true;
+        known.add(v);
+      }
+      // Not listed yet: nothing shows what this write replaced.
+      unseen = pushed && !seen;
+      if (unseen) continue;
+      if (pushed && !others) {
+        await unverified?.save();
+        return outcome(pulled, pushed);
+      }
+    }
     const remote = await backend.fetch();
     let base: string | null = null;
     if (remote) {
       const res = absorbRemote(vault, remote.content, now);
-      pulled ||= res.changed;
-      if (!res.differs) return pulled ? 'pulled' : 'up';
+      if (res.changed) pulled = true;
+      if (!res.differs) {
+        if (since !== undefined) await unverified?.save();
+        return outcome(pulled, pushed);
+      }
       base = remote.version;
     }
-    const pushed = await backend.push(vault.seal(), base, `otpx: sync from ${device}`);
-    if (pushed === 'conflict') continue;
-    if (pushed.lost) {
-      // Merge what our write replaced, then write again.
-      pulled ||= absorbRemote(vault, pushed.lost, now).changed;
-      continue;
+    const content = vault.seal();
+    if (backend.history && since === undefined) {
+      // No vault there: what an older revision may have had was taken away on purpose.
+      since = base ?? (await backend.history.current());
+      await unverified?.save(since);
     }
-    return pulled ? 'merged' : 'pushed';
+    const done = await backend.push(content, base, `otpx: sync from ${device}`);
+    if (done === 'conflict') continue;
+    pushed = true;
+    others = false;
+    if (since === undefined) return outcome(pulled, pushed);
+    ours = { version: done.version, content };
   }
-  throw new SyncError('the remote kept changing during the sync; try again');
+  throw new SyncError(
+    unseen
+      ? 'the remote does not show what this sync wrote, so it cannot tell what it replaced; try again'
+      : 'the remote kept changing during the sync; try again',
+  );
 }
 
 /** Builds the backend of a configured remote. */

@@ -321,7 +321,10 @@ export class App {
         }
         try {
           if (r.kind === 'file') await ensureWriteAccess(this.files.get(r.name));
-          const result = await syncOne(vault, b, this.device.name);
+          const result = await syncOne(vault, b, this.device.name, Date.now, {
+            since: r.kind === 'gist' ? r.unverified : undefined,
+            save: (since) => this.saveUnverified(r.name, since),
+          });
           out.push({ name: r.name, result });
           this.emptied.delete(r.name);
           const kept = this.remotes.find((x) => x.name === r.name);
@@ -363,6 +366,15 @@ export class App {
       void this.syncAll();
     }
     return out;
+  }
+
+  /** Records what a write on a gist still has to be checked against, before it is made. */
+  private async saveUnverified(name: string, since?: string): Promise<void> {
+    const r = this.remotes.find((x) => x.name === name);
+    if (r?.kind !== 'gist' || r.unverified === since) return;
+    if (since === undefined) delete r.unverified;
+    else r.unverified = since;
+    await this.saveLocal();
   }
 
   /** The user chose to write this browser's vault to a file remote found empty: it is synced

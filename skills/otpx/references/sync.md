@@ -33,5 +33,9 @@ The web app takes the same GitHub repo, or the device link, in Sync.
 
 - exit 7 "holds another vault": the remote has a different vault; on a new
   device with nothing to keep: `! otpx sync setup … --replace-local`.
+- exit 7 or 8 on a gist after a write: otpx could not see what its write replaced.
+  Nothing is lost: run `otpx sync` again, it looks at the same revisions.
+- exit 8 on an iCloud folder whose file is not downloaded: open the folder in
+  Finder to download it, then sync again.
 - exit 8 HTTP 401/403: token expired or too narrow; set it up again.
 - `otpx doctor --json` lists what is missing (no remote, old sync, token, recovery code).

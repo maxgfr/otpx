@@ -1419,3 +1419,304 @@ fn input_no_format_reads_is_refused() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("htop"));
     assert_eq!(d.labels(), vec!["B (b)"]);
 }
+
+/// A fake Gists API: unconditional writes, revisions, and writes of others at chosen moments.
+#[derive(Default)]
+struct GistState {
+    /// Content of the vault file at each revision, oldest first (version = index).
+    revisions: Vec<Option<String>>,
+    /// Contents other devices write between the check of a push and its PATCH, one per PATCH.
+    before_patch: Vec<String>,
+    /// Written right after a PATCH, before its answer.
+    after_patch: Vec<String>,
+    /// Answer 500 to this many reads of an old revision.
+    broken: u32,
+    /// Say `truncated`, with a raw link that does not work.
+    truncated: bool,
+    /// Do not list the last revision in this many reads.
+    lag: u32,
+    patches: u32,
+}
+
+impl GistState {
+    fn answer(&self, at: usize, raw: bool) -> String {
+        let history: Vec<Value> = (0..=at)
+            .rev()
+            .take(30)
+            .map(|i| serde_json::json!({ "version": format!("v{i}") }))
+            .collect();
+        let mut files = serde_json::json!({ "vault.otpx.README": { "content": "x" } });
+        if let Some(c) = &self.revisions[at] {
+            files["vault.otpx"] = if raw {
+                serde_json::json!({ "truncated": true, "content": &c[..10], "raw_url": "http://127.0.0.1:1/raw" })
+            } else {
+                serde_json::json!({ "content": c })
+            };
+        }
+        serde_json::json!({ "history": history, "files": files }).to_string()
+    }
+}
+
+fn gist_server(state: &Arc<Mutex<GistState>>) -> String {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let st = state.clone();
+    std::thread::spawn(move || {
+        use tiny_http::{Method, Response};
+        for mut req in server.incoming_requests() {
+            let url = req.url().to_owned();
+            let mut s = st.lock().unwrap();
+            let last = s.revisions.len() - 1;
+            let resp = if url == "/gists/g" && *req.method() == Method::Patch {
+                let mut body = String::new();
+                req.as_reader().read_to_string(&mut body).unwrap();
+                let v: Value = serde_json::from_str(&body).unwrap();
+                let content = v["files"]["vault.otpx"]["content"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                s.patches += 1;
+                if let Some(other) = s.before_patch.pop() {
+                    s.revisions.push(Some(other));
+                }
+                s.revisions.push(Some(content));
+                if let Some(other) = s.after_patch.pop() {
+                    s.revisions.push(Some(other));
+                }
+                Response::from_string(s.answer(s.revisions.len() - 1, false))
+            } else if url == "/gists/g" {
+                let hidden = usize::from(s.lag > 0 && s.patches > 0);
+                s.lag = s.lag.saturating_sub(u32::try_from(hidden).unwrap());
+                Response::from_string(s.answer(last - hidden, false))
+            } else if let Some(v) = url.strip_prefix("/gists/g/v") {
+                if s.broken > 0 {
+                    s.broken -= 1;
+                    Response::from_string("{}").with_status_code(500)
+                } else {
+                    let raw = s.truncated;
+                    Response::from_string(s.answer(v.parse().unwrap(), raw))
+                }
+            } else {
+                Response::from_string("{}").with_status_code(404)
+            };
+            drop(s);
+            let _ = req.respond(resp);
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// Device `a` synced with a gist, and copies of the vault as two other devices would write it:
+/// `AWS` added in one, `Mail` in the other.
+struct GistScene {
+    _t: tempfile::TempDir,
+    a: Device,
+    state: Arc<Mutex<GistState>>,
+    api: String,
+    aws: String,
+    mail: String,
+}
+
+impl GistScene {
+    fn new() -> GistScene {
+        let t = tempfile::tempdir().unwrap();
+        let a = Device::new(t.path(), "a");
+        a.init();
+        a.ok(&["add", HOTP]);
+        let vault = |d: &Device| std::fs::read_to_string(d.dir.join("data/vault.otpx")).unwrap();
+        let copy = |name: &str, uri: &str| {
+            let d = Device::new(t.path(), name);
+            std::fs::create_dir_all(d.dir.join("data")).unwrap();
+            let p = d.dir.join("data/vault.otpx");
+            std::fs::copy(a.dir.join("data/vault.otpx"), &p).unwrap();
+            d.stdin(&["unlock", "--password-stdin"], &format!("{PW}\n"));
+            d.ok(&["add", uri]);
+            vault(&d)
+        };
+        let (aws, mail) = (copy("b", AWS), copy("c", MAIL));
+        let state = Arc::new(Mutex::new(GistState {
+            revisions: vec![None],
+            ..Default::default()
+        }));
+        let api = gist_server(&state);
+        let scene = GistScene {
+            _t: t,
+            a,
+            state,
+            api,
+            aws,
+            mail,
+        };
+        let out = scene
+            .cmd(&["sync", "setup", "gist", "--id", "g", "--token-stdin"])
+            .write_stdin("tok\n")
+            .output()
+            .unwrap();
+        assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+        scene
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = self.a.cmd();
+        c.env("OTPX_GITHUB_API", &self.api).args(args);
+        c
+    }
+
+    fn sync(&self) -> Output {
+        self.cmd(&["--json", "sync"]).output().unwrap()
+    }
+
+    /// The accounts in the gist now.
+    fn remote(&self) -> Vec<String> {
+        let text = self
+            .state
+            .lock()
+            .unwrap()
+            .revisions
+            .last()
+            .unwrap()
+            .clone()
+            .unwrap();
+        let file = otpx_core::vault::VaultFile::parse(&text).unwrap();
+        let mut v: Vec<String> = file
+            .unlock_password(PW)
+            .unwrap()
+            .data
+            .entries
+            .iter()
+            .map(|e| e.issuer.clone())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn set(&self, f: impl FnOnce(&mut GistState)) {
+        f(&mut self.state.lock().unwrap());
+    }
+}
+
+const ALL: [&str; 4] = ["AWS", "Bank", "GitHub", "Mail"];
+
+#[test]
+fn a_gist_write_that_replaced_another_one_loses_nothing() {
+    // Another device wrote before (AWS), a third one (Mail) right before the PATCH.
+    let s = GistScene::new();
+    s.a.ok(&["--offline", "add", GH]);
+    s.set(|g| {
+        g.revisions.push(Some(s.aws.clone()));
+        g.before_patch.push(s.mail.clone());
+    });
+    let out = s.sync();
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("merged"));
+    assert_eq!(s.remote(), ALL);
+    assert_eq!(s.a.labels().len(), 4);
+
+    // Both at once, one before and one after the write.
+    let s = GistScene::new();
+    s.a.ok(&["--offline", "add", GH]);
+    s.set(|g| {
+        g.before_patch.push(s.mail.clone());
+        g.after_patch.push(s.aws.clone());
+    });
+    assert_eq!(code(&s.sync()), 0);
+    assert_eq!(s.remote(), ALL);
+
+    // Again and again.
+    let s = GistScene::new();
+    s.a.ok(&["--offline", "add", GH]);
+    s.set(|g| g.before_patch = vec![s.aws.clone(), s.mail.clone()]);
+    assert_eq!(code(&s.sync()), 0);
+    assert_eq!(s.remote(), ALL);
+
+    // The first write of a new gist.
+    let s = GistScene::new();
+    s.a.ok(&["--offline", "add", GH]);
+    s.set(|g| {
+        g.revisions = vec![None];
+        g.before_patch.push(s.mail.clone());
+    });
+    assert_eq!(code(&s.sync()), 0);
+    assert_eq!(s.remote(), ["Bank", "GitHub", "Mail"]);
+
+    // A gist whose old vault, another one, was taken away.
+    let s = GistScene::new();
+    let other = Device::new(s._t.path(), "other");
+    other.init();
+    let theirs = std::fs::read_to_string(other.dir.join("data/vault.otpx")).unwrap();
+    s.set(|g| g.revisions = vec![Some(theirs), None]);
+    assert_eq!(code(&s.sync()), 0);
+    assert_eq!(s.remote(), ["Bank"]);
+}
+
+#[test]
+fn a_gist_that_cannot_show_what_was_replaced_is_a_failure_until_it_does() {
+    for truncated in [false, true] {
+        let s = GistScene::new();
+        s.a.ok(&["--offline", "add", GH]);
+        s.set(|g| {
+            g.revisions.push(Some(s.aws.clone()));
+            g.before_patch.push(s.mail.clone());
+            g.truncated = truncated;
+            g.broken = if truncated { 0 } else { 2 };
+        });
+        let out = s.sync();
+        assert_eq!(code(&out), 8, "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("synced"));
+        // What came before the failure is kept, and the next syncs still look.
+        assert!(s.a.labels().contains(&"AWS (root)".to_owned()));
+        assert_eq!(code(&s.sync()), 8);
+        s.set(|g| g.truncated = false);
+        assert_eq!(code(&s.sync()), 0);
+        assert_eq!(s.remote(), ALL);
+        let patches = s.state.lock().unwrap().patches;
+        let out = s.sync();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("up to date"));
+        assert_eq!(s.state.lock().unwrap().patches, patches);
+    }
+}
+
+#[test]
+fn a_gist_slow_to_list_a_write_is_read_again() {
+    let s = GistScene::new();
+    s.a.ok(&["--offline", "add", GH]);
+    s.set(|g| {
+        g.patches = 0;
+        g.lag = 2;
+        g.before_patch.push(s.mail.clone());
+    });
+    assert_eq!(code(&s.sync()), 0);
+    assert_eq!(s.remote(), ["Bank", "GitHub", "Mail"]);
+    // It never shows it: not a success.
+    let s = GistScene::new();
+    s.a.ok(&["--offline", "add", GH]);
+    s.set(|g| {
+        g.patches = 0;
+        g.lag = 100;
+    });
+    let out = s.sync();
+    assert_eq!(code(&out), 7, "{}", String::from_utf8_lossy(&out.stdout));
+    s.set(|g| g.lag = 0);
+    assert_eq!(code(&s.sync()), 0);
+    assert_eq!(s.remote(), ["Bank", "GitHub"]);
+}
+
+#[test]
+fn a_gist_setup_that_could_not_check_its_write_is_kept() {
+    let s = GistScene::new();
+    s.a.ok(&["sync", "remove", "gist"]);
+    s.a.ok(&["--offline", "add", GH]);
+    s.set(|g| {
+        g.before_patch.push(s.mail.clone());
+        g.broken = 1;
+    });
+    let setup = || {
+        s.cmd(&["sync", "setup", "gist", "--id", "g", "--token-stdin"])
+            .write_stdin("tok\n")
+            .output()
+            .unwrap()
+    };
+    assert_eq!(code(&setup()), 8);
+    assert_eq!(code(&s.sync()), 0);
+    assert_eq!(s.remote(), ["Bank", "GitHub", "Mail"]);
+}

@@ -85,6 +85,10 @@ pub struct Remote {
     /// older key cannot be a concurrent one any more.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub seen_key: String,
+    /// The version a write of this device started from, while what else that write replaced is
+    /// not merged yet (gists have no conditional write): the next sync looks again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<String>,
 }
 
 impl Remote {

@@ -16,6 +16,10 @@ impl Folder {
     pub fn new(dir: &Path) -> Folder {
         Folder { file: file_in(dir) }
     }
+
+    fn dir(&self) -> &Path {
+        self.file.parent().unwrap_or(Path::new("."))
+    }
 }
 
 /// The vault in the folder `dir`.
@@ -35,7 +39,17 @@ impl Backend for Folder {
                 Ok(Some((s, v)))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let dir = self.file.parent().unwrap_or(Path::new("."));
+                let dir = self.dir();
+                // What iCloud Drive leaves of a file it moved to the server (before macOS 14).
+                if dir.join(".vault.otpx.icloud").exists() {
+                    return Err(fail(
+                        exit::NETWORK,
+                        format!(
+                            "{} is in iCloud only: download it (Finder), then sync again",
+                            self.file.display()
+                        ),
+                    ));
+                }
                 if !dir.is_dir() {
                     return Err(fail(
                         exit::NETWORK,
@@ -54,11 +68,17 @@ impl Backend for Folder {
         base: Option<&Version>,
         _message: &str,
     ) -> Result<Version, PushError> {
-        let current = self.fetch()?;
-        if current.as_ref().map(|c| &c.1) != base {
-            return Err(PushError::Conflict);
-        }
-        paths::write_private(&self.file, content.as_bytes())?;
+        // One otpx at a time, where the file system has locks. The tool that syncs the folder
+        // takes none: the file is read again right before it is replaced.
+        let _lock = std::fs::File::open(self.dir()).inspect(|d| {
+            let _ = d.lock();
+        });
+        let unchanged = || match self.fetch()? {
+            current if current.as_ref().map(|c| &c.1) == base => Ok(()),
+            _ => Err(PushError::Conflict),
+        };
+        unchanged()?;
+        paths::write_private_if(&self.file, content.as_bytes(), unchanged)?;
         Ok(version(content))
     }
 }

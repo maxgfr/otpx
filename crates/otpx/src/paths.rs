@@ -96,6 +96,18 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// [`write_private`], if `ready` agrees once everything is on the disk but the name: what it
+/// checks is still true when the file takes its place.
+pub fn write_private_if<E: From<anyhow::Error>>(
+    path: &Path,
+    bytes: &[u8],
+    ready: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    let dir = dir_of(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    replace(dir, &format!(".{name}"), path, bytes, ready)
+}
+
 fn dir_of(path: &Path) -> &Path {
     path.parent()
         .filter(|d| !d.as_os_str().is_empty())
@@ -317,6 +329,8 @@ mod tests {
         let target = dir.path().join("out");
         std::fs::create_dir(&target).unwrap();
         assert!(write_export(&target, b"secret", &Mine::default()).is_err());
+        let file = dir.path().join("file");
+        assert!(write_private_if(&file, b"secret", || Err(anyhow::anyhow!("no"))).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 

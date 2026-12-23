@@ -338,6 +338,7 @@ fn receive_device(ctx: &Ctx, device: &serde_json::Value, yes: bool) -> anyhow::R
             c.remotes.retain(|x| x.name != r.name);
             c.remotes.push(Remote {
                 last_sync: 0,
+                unverified: None,
                 ..r.clone()
             });
         }
@@ -350,7 +351,16 @@ fn receive_device(ctx: &Ctx, device: &serde_json::Value, yes: bool) -> anyhow::R
     ));
     if let Some(r) = setup.remotes.first() {
         let backend = crate::sync::backend(ctx, r)?;
-        super::sync::attach(ctx, r, backend.as_ref(), false)?;
+        let mut unverified = None;
+        let attached = super::sync::attach(ctx, r, backend.as_ref(), false, &mut unverified);
+        if unverified.is_some() {
+            ctx.update_config(|c| {
+                if let Some(x) = c.remotes.iter_mut().find(|x| x.name == r.name) {
+                    x.unverified = unverified;
+                }
+            })?;
+        }
+        attached?;
     }
     Ok(ExitCode::SUCCESS)
 }

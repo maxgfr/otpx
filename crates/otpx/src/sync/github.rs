@@ -1,5 +1,6 @@
 //! GitHub remotes: a file in a repository (Contents API, conditional on the blob sha) or
-//! a file of a secret gist (checked against the latest revision before writing).
+//! a file of a secret gist (checked against the latest revision before writing, and against its
+//! history after).
 //!
 //! `OTPX_GITHUB_API` replaces `https://api.github.com` (tests, GitHub Enterprise).
 
@@ -42,6 +43,22 @@ fn send(
     let status = resp.status().as_u16();
     let body = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((status, body))
+}
+
+/// The body of a file too large for the JSON answers. An error page is not the vault.
+fn raw_body(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> anyhow::Result<String> {
+    let mut r = req
+        .call()
+        .map_err(|e| fail(exit::NETWORK, format!("GitHub unreachable: {e}")))?;
+    let status = r.status().as_u16();
+    if status != 200 {
+        return Err(status_error("reading the vault file", status, ""));
+    }
+    r.body_mut()
+        .with_config()
+        .limit(64 << 20)
+        .read_to_string()
+        .map_err(|e| fail(exit::NETWORK, format!("reading the vault file: {e}")))
 }
 
 fn send_json(
@@ -135,15 +152,9 @@ impl Backend for Repo {
                     _ => {
                         let raw = agent()
                             .get(&url)
-                            .header("Accept", "application/vnd.github.raw+json");
-                        let mut r = raw
-                            .header("Authorization", &format!("Bearer {}", self.token))
-                            .call()
-                            .map_err(|e| fail(exit::NETWORK, format!("GitHub unreachable: {e}")))?;
-                        r.body_mut()
-                            .with_config()
-                            .limit(64 << 20)
-                            .read_to_string()?
+                            .header("Accept", "application/vnd.github.raw+json")
+                            .header("Authorization", &format!("Bearer {}", self.token));
+                        raw_body(raw)?
                     }
                 };
                 Ok(Some((content, sha)))
@@ -224,38 +235,65 @@ impl Gist {
     }
 }
 
-impl Backend for Gist {
-    fn fetch(&self) -> anyhow::Result<Option<(String, Version)>> {
-        let (status, body) = send(
-            agent().get(&format!("{}/gists/{}", api(), self.id)),
-            &self.token,
-        )?;
+impl Gist {
+    /// The gist, now or at a revision.
+    fn read(&self, revision: Option<&str>) -> anyhow::Result<Value> {
+        let mut url = format!("{}/gists/{}", api(), self.id);
+        if let Some(r) = revision {
+            url.push('/');
+            url.push_str(&percent(r));
+        }
+        let (status, body) = send(agent().get(&url), &self.token)?;
         if status != 200 {
             return Err(status_error(&format!("gist {}", self.id), status, &body));
         }
-        let v: Value = serde_json::from_str(&body)?;
-        let version = v["history"][0]["version"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let f = &v["files"][&self.file];
+        Ok(serde_json::from_str(&body)?)
+    }
+
+    /// The vault file in what [`Gist::read`] returned.
+    fn file_in(&self, gist: &Value) -> anyhow::Result<Option<String>> {
+        let f = &gist["files"][&self.file];
         if f.is_null() {
             return Ok(None);
         }
-        let content = if f["truncated"].as_bool() == Some(true) {
+        if f["truncated"].as_bool() == Some(true) {
             let raw = f["raw_url"].as_str().unwrap_or_default();
-            let mut r = agent()
-                .get(raw)
-                .call()
-                .map_err(|e| fail(exit::NETWORK, format!("gist unreachable: {e}")))?;
-            r.body_mut()
-                .with_config()
-                .limit(64 << 20)
-                .read_to_string()?
-        } else {
-            f["content"].as_str().unwrap_or_default().to_owned()
-        };
-        Ok(Some((content, version)))
+            return raw_body(agent().get(raw)).map(Some);
+        }
+        match f["content"].as_str() {
+            Some(c) => Ok(Some(c.to_owned())),
+            None => Err(fail(
+                exit::NETWORK,
+                format!("gist {}: {} came without its content", self.id, self.file),
+            )),
+        }
+    }
+}
+
+/// A list of revisions, newest first.
+fn versions(list: &Value) -> Vec<Version> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|h| h["version"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The current revision of a gist.
+fn head(gist: &Value) -> Version {
+    versions(&gist["history"])
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+/// Pages of 100 revisions looked at for the one a sync started from.
+const PAGES: usize = 10;
+
+impl Backend for Gist {
+    fn fetch(&self) -> anyhow::Result<Option<(String, Version)>> {
+        let gist = self.read(None)?;
+        Ok(self.file_in(&gist)?.map(|content| (content, head(&gist))))
     }
 
     fn push(
@@ -264,25 +302,11 @@ impl Backend for Gist {
         base: Option<&Version>,
         _message: &str,
     ) -> Result<Version, PushError> {
-        // Gists have no conditional write: check the revision right before writing.
-        let (status, body) = send(
-            agent().get(&format!("{}/gists/{}", api(), self.id)),
-            &self.token,
-        )?;
-        if status != 200 {
-            return Err(PushError::Other(status_error(
-                &format!("gist {}", self.id),
-                status,
-                &body,
-            )));
-        }
-        let v: Value = serde_json::from_str(&body).map_err(anyhow::Error::from)?;
-        let current = v["history"][0]["version"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let has_file = !v["files"][&self.file].is_null();
-        if (base.is_none() && has_file) || base.is_some_and(|b| *b != current) {
+        // Gists have no conditional write: check the revision right before writing. What still
+        // gets in between is found by `written_since`.
+        let gist = self.read(None)?;
+        let has_file = !gist["files"][&self.file].is_null();
+        if (base.is_none() && has_file) || base.is_some_and(|b| *b != head(&gist)) {
             return Err(PushError::Conflict);
         }
         let body = json!({ "files": { self.file.clone(): { "content": content } } });
@@ -299,45 +323,53 @@ impl Backend for Gist {
             )));
         }
         let v: Value = serde_json::from_str(&text).map_err(anyhow::Error::from)?;
-        let version = v["history"][0]["version"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        // No conditional write on gists: if another write landed between our check and our
-        // PATCH, our parent is not the version we merged. Fetch it so the caller merges it.
-        let parent = v["history"][1]["version"].as_str().unwrap_or_default();
-        if let Some(b) = base
-            && !parent.is_empty()
-            && parent != b
-        {
-            let (st, body) = send(
-                agent().get(&format!("{}/gists/{}/{parent}", api(), self.id)),
-                &self.token,
-            )?;
-            if st == 200 {
-                let pv: Value = serde_json::from_str(&body).map_err(anyhow::Error::from)?;
-                let f = &pv["files"][&self.file];
-                let content = if f["truncated"].as_bool() == Some(true) {
-                    let raw = f["raw_url"].as_str().unwrap_or_default();
-                    let mut r = agent()
-                        .get(raw)
-                        .call()
-                        .map_err(|e| fail(exit::NETWORK, format!("gist unreachable: {e}")))?;
-                    Some(
-                        r.body_mut()
-                            .with_config()
-                            .limit(64 << 20)
-                            .read_to_string()
-                            .map_err(anyhow::Error::from)?,
-                    )
-                } else {
-                    f["content"].as_str().map(str::to_owned)
-                };
-                if let Some(c) = content {
-                    return Err(PushError::Overwrote(c));
-                }
+        // Another write right after this one may be the current revision already.
+        let ours = v["files"][&self.file]["content"].as_str() == Some(content);
+        Ok(if ours { head(&v) } else { Version::new() })
+    }
+
+    fn conditional(&self) -> bool {
+        false
+    }
+
+    fn current(&self) -> anyhow::Result<Version> {
+        Ok(head(&self.read(None)?))
+    }
+
+    fn written_since(&self, base: &str) -> anyhow::Result<Vec<Version>> {
+        let mut newer = versions(&self.read(None)?["history"]);
+        let mut page = 1;
+        // The gist itself lists its last revisions only.
+        while !newer.iter().any(|v| v == base) && !newer.is_empty() && page <= PAGES {
+            let url = format!(
+                "{}/gists/{}/commits?per_page=100&page={page}",
+                api(),
+                self.id
+            );
+            let (status, body) = send(agent().get(&url), &self.token)?;
+            if status != 200 {
+                return Err(status_error(&format!("gist {}", self.id), status, &body));
+            }
+            let more = versions(&serde_json::from_str(&body)?);
+            let last = more.len() < 100;
+            newer.extend(
+                more.into_iter()
+                    .filter(|v| !newer.contains(v))
+                    .collect::<Vec<_>>(),
+            );
+            page += 1;
+            if last {
+                break;
             }
         }
-        Ok(version)
+        if let Some(i) = newer.iter().position(|v| v == base) {
+            newer.truncate(i);
+        }
+        newer.reverse();
+        Ok(newer)
+    }
+
+    fn at(&self, version: &Version) -> anyhow::Result<Option<String>> {
+        self.file_in(&self.read(Some(version))?)
     }
 }

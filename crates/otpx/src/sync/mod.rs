@@ -3,7 +3,8 @@
 //! Each remote holds the same encrypted file. A sync fetches it, merges it entry by entry
 //! with the local vault (both sides keep their changes, see `otpx_core::merge`), and
 //! writes the result back only if the remote did not change meanwhile (GitHub: the blob
-//! sha; gist: the revision; folder: a hash), retrying otherwise.
+//! sha; folder: a hash), retrying otherwise. Gists cannot do that: after a write, the versions
+//! it replaced are read from their history and merged before the sync says it succeeded.
 
 pub mod folder;
 pub mod github;
@@ -24,9 +25,6 @@ pub type Version = String;
 pub enum PushError {
     /// The remote changed since it was read.
     Conflict,
-    /// The write landed but replaced a version written meanwhile (gists have no conditional
-    /// write): that version's content, to merge and push again.
-    Overwrote(String),
     /// Anything else.
     Other(anyhow::Error),
 }
@@ -48,7 +46,28 @@ pub trait Backend {
         base: Option<&Version>,
         message: &str,
     ) -> Result<Version, PushError>;
+    /// Whether a push fails when the remote changed since `base`. Without that (gists), a push
+    /// may replace a version nobody read: [`Backend::written_since`] says so after it.
+    fn conditional(&self) -> bool {
+        true
+    }
+    /// The current version, whether it has the vault file or not.
+    fn current(&self) -> anyhow::Result<Version> {
+        Ok(Version::new())
+    }
+    /// The versions written after `base`, oldest first.
+    fn written_since(&self, _base: &str) -> anyhow::Result<Vec<Version>> {
+        Ok(Vec::new())
+    }
+    /// The vault file at a version, if it had one.
+    fn at(&self, _version: &Version) -> anyhow::Result<Option<String>> {
+        Ok(None)
+    }
 }
+
+/// Keeps the version a push started from until what it replaced is merged, even when this
+/// process stops in between: called with `Some` before the push, `None` once all is merged.
+pub type Unverified<'a> = &'a mut dyn FnMut(Option<&str>) -> anyhow::Result<()>;
 
 /// The token of a remote (keychain), or from the environment.
 pub fn token(ctx: &Ctx, remote: &Remote) -> anyhow::Result<String> {
@@ -108,6 +127,15 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    fn of(pulled: bool, pushed: bool) -> Outcome {
+        match (pulled, pushed) {
+            (false, false) => Outcome::UpToDate,
+            (false, true) => Outcome::Pushed,
+            (true, false) => Outcome::Pulled,
+            (true, true) => Outcome::Merged,
+        }
+    }
+
     /// Human name.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -183,18 +211,92 @@ fn merge_remote(
     }
 }
 
-/// Syncs `s` with one backend.
+/// What a sync did on a remote without conditional writes.
+#[derive(Default)]
+struct History {
+    /// What it wrote last.
+    ours: Option<(Version, String)>,
+    /// The versions that are merged, or its own.
+    known: Vec<Version>,
+}
+
+/// What [`History::catch_up`] found.
+struct Replaced {
+    /// Another device wrote.
+    others: bool,
+    /// What it wrote was not here yet.
+    brought: bool,
+    /// The last write of this sync is listed: what it replaced is too.
+    seen: bool,
+}
+
+impl History {
+    /// Merges the versions other devices wrote since `base`: a write of this sync may have
+    /// replaced them.
+    fn catch_up(
+        &mut self,
+        ctx: &Ctx,
+        backend: &dyn Backend,
+        s: &mut Session,
+        seen_key: &str,
+        base: &str,
+    ) -> anyhow::Result<Replaced> {
+        let mut found = Replaced {
+            others: false,
+            brought: false,
+            seen: false,
+        };
+        for v in backend.written_since(base)? {
+            if !self.known.contains(&v)
+                && let Some(content) = backend.at(&v)?
+            {
+                if self.ours.as_ref().is_some_and(|o| o.1 == content) {
+                    found.seen = true;
+                } else {
+                    let file = parse_remote(&content, s)?;
+                    found.brought |= merge_remote(ctx, s, &file, seen_key)?.0;
+                    found.others = true;
+                }
+            }
+            found.seen |= self.ours.as_ref().is_some_and(|o| o.0 == v);
+            self.known.push(v);
+        }
+        Ok(found)
+    }
+}
+
+/// Syncs `s` with the backend of `remote`.
 pub fn sync_one(
     ctx: &Ctx,
     backend: &dyn Backend,
     s: &mut Session,
-    seen_key: &str,
+    remote: &Remote,
+    unverified: Unverified,
 ) -> anyhow::Result<Outcome> {
     let device = ctx.config().device_name;
-    let mut pulled = false;
+    let seen_key = &remote.seen_key;
+    let mut since = remote.unverified.clone();
+    let mut history = History::default();
+    let (mut pulled, mut pushed, mut unseen) = (false, false, false);
+    // Another device's write was merged since the last push: it has to go up again.
+    let mut others = false;
     for attempt in 0..6 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(200 * attempt));
+        }
+        if let Some(base) = &since {
+            let found = history.catch_up(ctx, backend, s, seen_key, base)?;
+            pulled |= found.brought;
+            others |= found.others;
+            // Not listed yet: nothing shows what this write replaced.
+            unseen = pushed && !found.seen;
+            if unseen {
+                continue;
+            }
+            if pushed && !others {
+                unverified(None)?;
+                return Ok(Outcome::of(pulled, pushed));
+            }
         }
         let remote = backend.fetch()?;
         let base = match &remote {
@@ -203,11 +305,10 @@ pub fn sync_one(
                 let (brought, differs) = merge_remote(ctx, s, &file, seen_key)?;
                 pulled |= brought;
                 if !differs {
-                    return Ok(if pulled {
-                        Outcome::Pulled
-                    } else {
-                        Outcome::UpToDate
-                    });
+                    if since.is_some() {
+                        unverified(None)?;
+                    }
+                    return Ok(Outcome::of(pulled, pushed));
                 }
                 Some(version.clone())
             }
@@ -215,26 +316,34 @@ pub fn sync_one(
         };
         let json = s.vault.seal().map_err(core_failure)?.to_json();
         let msg = format!("otpx: sync from {device}");
+        if !backend.conditional() && since.is_none() {
+            let from = match &base {
+                Some(version) => version.clone(),
+                // No vault there: what an older revision may have had was taken away on purpose.
+                None => backend.current()?,
+            };
+            unverified(Some(&from))?;
+            since = Some(from);
+        }
         match backend.push(&json, base.as_ref(), &msg) {
-            Ok(_) => {
-                return Ok(if pulled {
-                    Outcome::Merged
-                } else {
-                    Outcome::Pushed
-                });
+            Ok(version) => {
+                (pushed, others) = (true, false);
+                if since.is_none() {
+                    return Ok(Outcome::of(pulled, pushed));
+                }
+                history.ours = Some((version, json));
             }
             Err(PushError::Conflict) => continue,
-            Err(PushError::Overwrote(lost)) => {
-                // Merge the version our write replaced, then write again.
-                let file = parse_remote(&lost, s)?;
-                pulled |= merge_remote(ctx, s, &file, seen_key)?.0;
-            }
             Err(PushError::Other(e)) => return Err(e),
         }
     }
     Err(fail(
         exit::CONFLICT,
-        "the remote kept changing during the sync; try again",
+        if unseen {
+            "the remote does not show what this sync wrote, so it cannot tell what it replaced; try again"
+        } else {
+            "the remote kept changing during the sync; try again"
+        },
     ))
 }
 
@@ -266,7 +375,14 @@ pub fn sync_all(
     let mut done = Vec::new();
     let mut errors = Vec::new();
     for r in &remotes {
-        let res = backend(ctx, r).and_then(|b| sync_one(ctx, b.as_ref(), s, &r.seen_key));
+        let mut unverified = |v: Option<&str>| {
+            ctx.update_config(|c| {
+                if let Some(x) = c.remotes.iter_mut().find(|x| x.name == r.name) {
+                    x.unverified = v.map(str::to_owned);
+                }
+            })
+        };
+        let res = backend(ctx, r).and_then(|b| sync_one(ctx, b.as_ref(), s, r, &mut unverified));
         match res {
             Ok(o) => {
                 ctx.ui

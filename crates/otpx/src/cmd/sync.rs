@@ -279,12 +279,31 @@ fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         kind,
         last_sync: 0,
         seen_key: String::new(),
+        unverified: None,
     };
     if let Some(t) = &token {
         ctx.secrets().set(&format!("remote:{name}"), t.as_bytes())?;
     }
     let backend = sync::backend(ctx, &remote)?;
-    attach(ctx, &remote, backend.as_ref(), a.replace_local)?;
+    let mut unverified = None;
+    let attached = attach(
+        ctx,
+        &remote,
+        backend.as_ref(),
+        a.replace_local,
+        &mut unverified,
+    );
+    if attached.is_err() && unverified.is_some() {
+        // It wrote there but could not see what that replaced: kept, so the next sync looks.
+        ctx.update_config(|c| {
+            c.remotes.retain(|r| r.name != name);
+            c.remotes.push(Remote {
+                unverified,
+                ..remote.clone()
+            });
+        })?;
+    }
+    attached?;
     ctx.update_config(|c| {
         c.remotes.retain(|r| r.name != name);
         c.remotes.push(Remote {
@@ -305,6 +324,7 @@ pub fn attach(
     remote: &Remote,
     backend: &dyn Backend,
     replace_local: bool,
+    unverified: &mut Option<String>,
 ) -> anyhow::Result<()> {
     let local = ctx.store.read()?;
     let fetched = backend.fetch()?;
@@ -340,16 +360,26 @@ pub fn attach(
                 ctx.ui.say("Replaced the local vault with the remote one (the old one is in `otpx backup ls`). Unlock with `otpx unlock`.");
                 return Ok(());
             }
-            sync_with(ctx, backend, remote)
+            sync_with(ctx, backend, remote, unverified)
         }
-        (Some(_), _) => sync_with(ctx, backend, remote),
+        (Some(_), _) => sync_with(ctx, backend, remote, unverified),
     }
 }
 
-fn sync_with(ctx: &Ctx, backend: &dyn Backend, remote: &Remote) -> anyhow::Result<()> {
+fn sync_with(
+    ctx: &Ctx,
+    backend: &dyn Backend,
+    remote: &Remote,
+    unverified: &mut Option<String>,
+) -> anyhow::Result<()> {
     let mut s = session::open(ctx)?;
-    let o = sync::sync_one(ctx, backend, &mut s, &remote.seen_key)?;
+    let synced = sync::sync_one(ctx, backend, &mut s, remote, &mut |v| {
+        *unverified = v.map(str::to_owned);
+        Ok(())
+    });
+    // What was merged before a failure stays.
     session::write_local(ctx, &mut s)?;
+    let o = synced?;
     ctx.ui.say(&format!(
         "{} is set up ({}).",
         remote.describe(),
