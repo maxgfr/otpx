@@ -85,12 +85,15 @@ writeFileSync(
 const assets = ['./', 'index.html', jsName, cssName, wasmName, 'manifest.webmanifest', 'icons/icon.svg'];
 for (const p of ['icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'])
   if (existsSync(join(dist, p))) assets.push(p);
+// Beside the app on the published site (see pages.yml), for search engines and link previews.
+const published = ['/about/', '/about/fr/', '/robots.txt', '/sitemap.xml', '/og.png'];
 const version = short(assets.join('|') + jsText + css);
 writeFileSync(
   join(dist, 'sw.js'),
   `// otpx offline cache: the app shell only. Never caches API calls or other origins.
 const CACHE = 'otpx-${version}';
 const ASSETS = ${JSON.stringify(assets)};
+const PUBLISHED = ${JSON.stringify(published)};
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });
@@ -102,6 +105,7 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.includes('/api/')) return;
+  if (PUBLISHED.includes(url.pathname)) return;
   if (e.request.mode === 'navigate') {
     e.respondWith(fetch(e.request).catch(() => caches.match('index.html')));
     return;

@@ -8,8 +8,20 @@
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#18181b" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#18181b" media="(prefers-color-scheme: dark)">
-<meta name="description" content="otpx: your 2FA codes in a vault encrypted with post-quantum hybrid cryptography (pqbox: ML-KEM-1024 + P-384, XChaCha20-Poly1305), kept where you choose. Same Rust core as the otpx terminal app.">
-<title>otpx</title>
+<title>otpx: open source authenticator app for your 2FA codes</title>
+<meta name="description" content="Keep your two-factor codes in an encrypted vault that you store where you choose. Import from Google Authenticator, Aegis or 2FAS, in the browser or the terminal.">
+<link rel="canonical" href="https://otpx.maxgfr.fr/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="otpx">
+<meta property="og:title" content="otpx: open source authenticator app for your 2FA codes">
+<meta property="og:description" content="Keep your two-factor codes in an encrypted vault that you store where you choose. Import from Google Authenticator, Aegis or 2FAS, in the browser or the terminal.">
+<meta property="og:url" content="https://otpx.maxgfr.fr/">
+<meta property="og:image" content="https://otpx.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"otpx","url":"https://otpx.maxgfr.fr/","description":"Keep your two-factor codes in an encrypted vault that you store where you choose. Import from Google Authenticator, Aegis or 2FAS, in the browser or the terminal.","image":"https://otpx.maxgfr.fr/og.png","applicationCategory":"SecurityApplication","operatingSystem":"Any","inLanguage":["en","de"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/otpx","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="manifest" href="manifest.webmanifest">
@@ -20,6 +32,11 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar" id="bar"><a class="brand" href="#/">otpx</a></header>
 <main class="main" id="main" tabindex="-1"></main>
+<noscript>
+<h1>otpx</h1>
+<p>An authenticator app for your two-factor codes. The accounts live in one encrypted vault, in this browser and in the copies you choose to keep. It needs JavaScript and WebAssembly.</p>
+<p><a href="https://otpx.maxgfr.fr/about/">How it works, what it imports and its limits</a></p>
+</noscript>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

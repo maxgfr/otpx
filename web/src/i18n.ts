@@ -296,6 +296,7 @@ const en = {
   'settings.language': 'Language',
   'settings.about': 'About',
   'settings.about.lead': 'otpx {version}. Same Rust core as the terminal app. Open source.',
+  'settings.about.more': 'How otpx works',
   'settings.cli': 'Install the terminal app: `brew install maxgfr/tap/otpx`',
   'settings.origin':
     'This page shares its address with no other site. Only the encrypted vault is stored here; `otpx web` serves the same app from your computer.',
@@ -624,6 +625,7 @@ const de: Record<Key, string> = {
   'settings.language': 'Sprache',
   'settings.about': 'Über',
   'settings.about.lead': 'otpx {version}. Derselbe Rust-Kern wie die Terminal-App. Open Source.',
+  'settings.about.more': 'So funktioniert otpx (auf Englisch)',
   'settings.cli': 'Terminal-App installieren: `brew install maxgfr/tap/otpx`',
   'settings.origin':
     'Diese Seite teilt ihre Adresse mit keiner anderen Website. Gespeichert wird hier nur der verschlüsselte Tresor; `otpx web` liefert dieselbe App von Ihrem Computer aus.',

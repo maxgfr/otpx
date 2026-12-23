@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Une app OTP open source pour le navigateur et le terminal</title>
+<meta name="description" content="Comment otpx garde vos codes de double authentification : coffre chiffré, import depuis d’autres apps, synchronisation par GitHub ou un fichier, et ses limites.">
+<link rel="canonical" href="https://otpx.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="en" href="https://otpx.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://otpx.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://otpx.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="otpx">
+<meta property="og:title" content="Une app OTP open source pour le navigateur et le terminal">
+<meta property="og:description" content="Comment otpx garde vos codes de double authentification : coffre chiffré, import depuis d’autres apps, synchronisation par GitHub ou un fichier, et ses limites.">
+<meta property="og:url" content="https://otpx.maxgfr.fr/about/fr/">
+<meta property="og:image" content="https://otpx.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="fr_FR">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"otpx","url":"https://otpx.maxgfr.fr/","description":"Comment otpx garde vos codes de double authentification : coffre chiffré, import depuis d’autres apps, synchronisation par GitHub ou un fichier, et ses limites.","image":"https://otpx.maxgfr.fr/og.png","applicationCategory":"SecurityApplication","operatingSystem":"Any","inLanguage":["en","de"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/otpx","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../../icons/icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#18181b;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#18181b 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../../icons/icon.svg" alt="" width="40" height="40"><a class="name" href="../../">otpx</a><a class="lang" hreflang="en" lang="en" href="../">In English</a></header>
+<main>
+<h1>Vos codes de double authentification, dans un coffre à vous</h1>
+<p>otpx est une app d’authentification : elle affiche les codes à six chiffres que les sites demandent après le mot de passe. Les comptes sont réunis dans un seul fichier chiffré, le coffre, et c’est vous qui décidez où ce fichier est rangé.</p>
+<p>Elle s’adresse à ceux qui veulent leurs codes sur l’ordinateur autant que sur le téléphone, sans dépendre du compte d’un éditeur. Le même coffre s’ouvre dans cette app web et dans une app de terminal pour macOS et Linux. L’interface est en anglais et en allemand.</p>
+<p><a class="open" href="../../">Ouvrir otpx</a></p>
+<h2>Pour commencer</h2>
+<p>Créez un coffre avec un mot de passe principal. otpx affiche ensuite un code de récupération : notez-le, car personne ne pourra réinitialiser le mot de passe à votre place.</p>
+<p>On ajoute un compte en visant un QR code avec la caméra, en choisissant une capture d’écran, en collant un lien otpauth:// ou en tapant la clé secrète donnée par le site. Il suffit ensuite de chercher le compte et d’appuyer dessus pour copier son code. Le presse-papiers est vidé 20 secondes plus tard, sauf si vous réglez un autre délai.</p>
+<h2>Venir d’une autre app</h2>
+<p>otpx lit les QR codes de transfert de Google Authenticator et les sauvegardes d’Aegis, 2FAS, andOTP, Bitwarden et totp-cli, ainsi que les fichiers CSV et les listes de liens otpauth. Les fichiers sont lus dans votre navigateur et ne sont pas envoyés.</p>
+<p>Microsoft Authenticator n’a pas d’export : il faut refaire ces comptes depuis la page de sécurité de chaque site. On peut quitter otpx par le même chemin, car elle exporte vers ces formats et sait afficher des codes de transfert pour un téléphone. La plupart de ces exports contiennent vos secrets en clair ; supprimez-les après usage.</p>
+<h2>Où est rangé le coffre</h2>
+<p>Au départ, seulement dans ce navigateur, sous forme chiffrée. Si vous effacez les données du navigateur sans autre copie, le coffre est perdu. C’est pourquoi la page Sync permet d’ajouter un dépôt GitHub privé, un gist secret, ou un fichier dans un dossier que votre ordinateur synchronise déjà, comme iCloud Drive ou Dropbox. Le fichier demande Chrome ou Edge.</p>
+<p>Chaque copie est le même fichier chiffré. Quand deux appareils le modifient, les changements sont fusionnés compte par compte. otpx n’a pas de serveur : l’app web ne parle qu’à GitHub, et seulement si vous avez choisi cette synchronisation.</p>
+<h2>Déverrouiller et partager</h2>
+<p>En plus du mot de passe principal, on peut ajouter une clé d’accès (passkey), donc l’empreinte ou le visage sur un navigateur récent, ou un code PIN valable dans un seul navigateur. Le coffre se verrouille seul après un temps sans activité.</p>
+<p>Un compte peut être partagé par un lien chiffré qui expire, avec une phrase secrète si vous le souhaitez. La clé se trouve dans la partie de l’adresse que les navigateurs n’envoient pas aux serveurs.</p>
+<h2>Les limites à connaître</h2>
+<ul>
+<li>Le coffre est chiffré par un mélange d’algorithmes classiques et post-quantiques fourni par la bibliothèque pqbox. Le code post-quantique sur lequel elle s’appuie n’a pas fait l’objet d’un audit indépendant.</li>
+<li>Deux appareils hors ligne peuvent donner le même code à compteur (HOTP). Les codes fondés sur l’heure, de loin les plus courants, n’ont pas ce problème.</li>
+<li>Si un site refuse un code, vérifiez l’horloge de votre appareil : ces codes en dépendent.</li>
+</ul>
+<h2>Questions</h2>
+<h3>Est-ce que l’app marche sans connexion ?</h3>
+<p>Oui. Après la première visite, elle s’ouvre hors ligne et calcule les codes sur votre appareil. Les changements sont synchronisés au retour de la connexion.</p>
+<h3>Et si j’oublie le mot de passe principal ?</h3>
+<p>Le code de récupération ouvre le coffre, et une clé d’accès ou un PIN déjà configurés continuent de marcher sur leur appareil. Sans aucun d’eux, le coffre ne peut plus être ouvert, ni par vous ni par quelqu’un d’autre.</p>
+<h3>Peut-on laisser le coffre sur GitHub ?</h3>
+<p>GitHub ne reçoit que le fichier chiffré. Un long mot de passe principal n’en est que plus utile, puisqu’une personne qui copie le fichier peut essayer des mots de passe hors ligne.</p>
+<h3>Comment installer l’app de terminal ?</h3>
+<p>Avec Homebrew : brew install maxgfr/tap/otpx. Elle peut aussi servir cette app web depuis votre propre ordinateur, avec la commande otpx web.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/otpx">Code source sur GitHub</a>. Fait par <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Autres apps : <a href="https://genpass.maxgfr.fr/">genpass</a>, <a href="https://pqbox.maxgfr.fr/">pqbox</a>, <a href="https://veil.maxgfr.fr/">Veil</a>.</p>
+</footer>
+</body>
+</html>

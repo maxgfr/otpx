@@ -49,6 +49,9 @@ jobs:
       # For the published site only: `otpx web` embeds web/dist and never had another address.
       - name: Add the page that brings the data saved at the old address
         run: cp web/static/move.html web/dist/move.html
+      # Also for the published site only.
+      - name: Add the pages and files search engines read
+        run: cp -R web/static/about web/static/robots.txt web/static/sitemap.xml web/static/og.png web/dist/
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

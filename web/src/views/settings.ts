@@ -286,6 +286,16 @@ export async function settings(main: HTMLElement, rerender: () => void): Promise
             'github.com/maxgfr/otpx',
           ),
         ),
+        // The public address: these pages are published with the site, `otpx web` does not serve them.
+        h(
+          'p',
+          {},
+          h(
+            'a',
+            { href: 'https://otpx.maxgfr.fr/about/', target: '_blank', rel: 'noopener noreferrer' },
+            t('settings.about.more'),
+          ),
+        ),
       ),
       h(
         'details',

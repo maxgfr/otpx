@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>An open source OTP app for the browser and the terminal</title>
+<meta name="description" content="How otpx keeps your two-factor codes: an encrypted vault, imports from other authenticators, sync through your own GitHub repository or a file, and its limits.">
+<link rel="canonical" href="https://otpx.maxgfr.fr/about/">
+<link rel="alternate" hreflang="en" href="https://otpx.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://otpx.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://otpx.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="otpx">
+<meta property="og:title" content="An open source OTP app for the browser and the terminal">
+<meta property="og:description" content="How otpx keeps your two-factor codes: an encrypted vault, imports from other authenticators, sync through your own GitHub repository or a file, and its limits.">
+<meta property="og:url" content="https://otpx.maxgfr.fr/about/">
+<meta property="og:image" content="https://otpx.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"otpx","url":"https://otpx.maxgfr.fr/","description":"How otpx keeps your two-factor codes: an encrypted vault, imports from other authenticators, sync through your own GitHub repository or a file, and its limits.","image":"https://otpx.maxgfr.fr/og.png","applicationCategory":"SecurityApplication","operatingSystem":"Any","inLanguage":["en","de"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/otpx","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../icons/icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#18181b;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#18181b 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../icons/icon.svg" alt="" width="40" height="40"><a class="name" href="../">otpx</a><a class="lang" hreflang="fr" lang="fr" href="fr/">En français</a></header>
+<main>
+<h1>Your two-factor codes, in a vault you hold</h1>
+<p>otpx is an authenticator: it shows the six-digit codes that sites ask for after your password. The accounts live in one encrypted file, the vault, and you decide where that file is kept.</p>
+<p>It is made for people who want their codes on a computer as well as on a phone, and who do not want to depend on the account of an authenticator company. The same vault opens in this web app and in a terminal app for macOS and Linux.</p>
+<p><a class="open" href="../">Open otpx</a></p>
+<h2>Getting started</h2>
+<p>Create a vault with a master password. otpx then shows a recovery code: write it down, because nobody can reset the password for you.</p>
+<p>Add accounts by pointing the camera at a QR code, by choosing a screenshot of one, by pasting an otpauth:// link or by typing the secret key a site gives you. From then on you search for an account and press it to copy its code. The clipboard is cleared 20 seconds later, unless you choose another delay.</p>
+<h2>Coming from another app</h2>
+<p>otpx reads the transfer QR codes of Google Authenticator and the backups of Aegis, 2FAS, andOTP, Bitwarden and totp-cli, as well as CSV files and lists of otpauth links. The files are read in your browser and are not uploaded.</p>
+<p>Microsoft Authenticator has no export, so those accounts have to be set up again from the security page of each site. You can leave otpx the same way you came: it exports to these formats and can show transfer codes for a phone. Most of these exports hold your secrets in clear, so delete them once they are used.</p>
+<h2>Where the vault is kept</h2>
+<p>At first, only in this browser, encrypted. If you clear the browser&#x27;s data without another copy, the vault is gone. That is why the Sync page lets you add a private GitHub repository, a secret gist, or a file in a folder that your computer already syncs, such as iCloud Drive or Dropbox. Using a file needs Chrome or Edge.</p>
+<p>Every copy is the same encrypted file. When two devices change it, the changes are merged account by account. otpx has no server of its own: the web app only talks to GitHub, and only once you set up that kind of sync.</p>
+<h2>Unlocking and sharing</h2>
+<p>Besides the master password, you can add a passkey, which means your fingerprint or face on a recent browser, or a PIN that works in one browser only. The vault locks itself after a time without activity.</p>
+<p>One account can be shared with an encrypted link that expires, with a passphrase if you want one. The key is in the part of the address that browsers do not send to a server.</p>
+<h2>Limits to know about</h2>
+<ul>
+<li>The vault is encrypted with a hybrid of classic and post-quantum algorithms from the pqbox library. The post-quantum code it relies on has not been independently audited.</li>
+<li>Two offline devices can give the same counter-based (HOTP) code. Time-based codes, by far the most common, do not have this problem.</li>
+<li>If a site refuses a code, check the clock of your device: time-based codes depend on it.</li>
+</ul>
+<h2>Questions</h2>
+<h3>Does it work without a connection?</h3>
+<p>Yes. After the first visit the app opens offline and computes the codes on your device. Changes are synced when the connection is back.</p>
+<h3>What happens if I forget the master password?</h3>
+<p>The recovery code opens the vault, and a passkey or PIN you set up earlier still works on its device. Without any of them, the vault cannot be opened, by you or by anyone else.</p>
+<h3>Is it safe to keep the vault on GitHub?</h3>
+<p>GitHub only receives the encrypted file. A long master password matters all the more, since someone who copies the file can try passwords on it offline.</p>
+<h3>How do I get the terminal app?</h3>
+<p>Install it with Homebrew: brew install maxgfr/tap/otpx. It can also serve this web app from your own computer with the command otpx web.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/otpx">Source code on GitHub</a>. Made by <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Other apps: <a href="https://genpass.maxgfr.fr/">genpass</a>, <a href="https://pqbox.maxgfr.fr/">pqbox</a>, <a href="https://veil.maxgfr.fr/">Veil</a>.</p>
+</footer>
+</body>
+</html>
