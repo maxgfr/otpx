@@ -494,10 +494,11 @@ impl VaultFile {
         let plain = crypto::open(dek, &content_aad(&self.id, &self.key_id), &unb64(&self.ct)?)?;
         let mut data: VaultData =
             serde_json::from_slice(&plain).map_err(|e| Error::format("vault content", e))?;
-        data.level_counters();
+        let levelled = data.level_counters();
         Ok(Unlocked {
             id: self.id.clone(),
             opened_by: None,
+            levelled,
             key_id: self.key_id.clone(),
             dek: Zeroizing::new(*dek),
             keyring: self.keyring.clone(),
@@ -559,6 +560,9 @@ pub struct Unlocked {
     pub id: String,
     /// The slot this copy was opened with (None: opened with a cached key).
     pub opened_by: Option<String>,
+    /// Opening this copy moved an HOTP counter on ([`VaultData::level_counters`]): the file it
+    /// comes from still has the lower one, whatever a comparison of the contents says.
+    pub levelled: bool,
     key_id: String,
     dek: Key,
     /// Ways to unlock (change them through the methods below).
@@ -601,6 +605,7 @@ impl Unlocked {
         let dek = crypto::random_key()?;
         let mut v = Unlocked {
             opened_by: None,
+            levelled: false,
             key_id: key_id_of(&dek, &id),
             id,
             dek,

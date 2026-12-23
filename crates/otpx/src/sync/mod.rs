@@ -183,7 +183,8 @@ fn merge_remote(
             })?;
             let change = s.vault.absorb(&other, now_ms()).map_err(core_failure)?;
             crate::session::note_keyring(ctx, change);
-            let differs = s.vault.data != other.data || s.vault.keyring != other.keyring;
+            let differs =
+                other.levelled || s.vault.data != other.data || s.vault.keyring != other.keyring;
             Ok((
                 before.0 != s.vault.data || before.1 != s.vault.keyring,
                 differs,
@@ -200,8 +201,9 @@ fn merge_remote(
         t @ (Trust::Endorsed | Trust::Concurrent) => {
             crate::session::rekey(ctx, s, file, t == Trust::Concurrent)?;
             let other = file.unlock_dek(s.vault.dek()).ok();
-            let differs =
-                other.is_none_or(|o| s.vault.data != o.data || s.vault.keyring != o.keyring);
+            let differs = other.is_none_or(|o| {
+                o.levelled || s.vault.data != o.data || s.vault.keyring != o.keyring
+            });
             Ok((true, differs))
         }
         Trust::Untrusted => Err(fail(

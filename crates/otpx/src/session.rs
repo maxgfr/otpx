@@ -635,7 +635,10 @@ fn merge_disk(ctx: &Ctx, s: &mut Session) -> anyhow::Result<bool> {
                 if let Ok(other) = disk.unlock_dek(s.vault.dek()) {
                     s.vault.absorb(&other, now_ms()).map_err(core_failure)?;
                     // Same content: keep the file (a new nonce would only make a needless snapshot).
-                    if s.vault.data == other.data && s.vault.keyring == other.keyring {
+                    if !other.levelled
+                        && s.vault.data == other.data
+                        && s.vault.keyring == other.keyring
+                    {
                         return Ok(false);
                     }
                 }

@@ -1364,6 +1364,34 @@ fn used_hotp_codes_stay_used_after_a_deletion_an_import_and_a_restore() {
 }
 
 #[test]
+fn a_counter_an_older_version_put_back_is_corrected_on_the_remote() {
+    let t = tempfile::tempdir().unwrap();
+    let cloud = t.path().join("cloud");
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", HOTP]);
+    let used = d.ok(&["code", "bank"]);
+    d.ok(&["rm", "bank", "--yes"]);
+    d.ok(&["add", HOTP]);
+    d.ok(&["sync", "setup", "folder", cloud.to_str().unwrap()]);
+    // A version without the markers imports the account from its first QR code, and syncs.
+    let remote = cloud.join("vault.otpx");
+    let text = std::fs::read_to_string(&remote).unwrap();
+    let mut old = otpx_core::vault::VaultFile::parse(&text)
+        .unwrap()
+        .unlock_password(PW)
+        .unwrap();
+    assert_eq!(old.data.entries[0].counter, 1);
+    old.data.entries[0].counter = 0;
+    std::fs::write(&remote, old.seal().unwrap().to_json()).unwrap();
+    // That device takes the counter back with its next sync.
+    let result = || d.json(&["sync"])[0]["result"].as_str().unwrap().to_owned();
+    assert_eq!(result(), "pushed");
+    assert_eq!(result(), "up to date");
+    assert_ne!(d.ok(&["code", "bank"]), used);
+}
+
+#[test]
 fn an_import_ahead_of_the_vault_moves_the_counter_on() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");

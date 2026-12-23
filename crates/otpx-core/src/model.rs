@@ -468,13 +468,17 @@ impl VaultData {
 
     /// Moves every HOTP entry to the highest counter known for its secret, so two entries of one
     /// account, or an account that came back under another id, never repeat a code. Counters
-    /// merge on their own (the highest wins), so no stamp changes.
-    pub fn level_counters(&mut self) {
+    /// merge on their own (the highest wins), so no stamp changes. Returns whether one moved.
+    pub fn level_counters(&mut self) -> bool {
+        let mut moved = false;
         for i in 0..self.entries.len() {
             if self.entries[i].kind == Kind::Hotp {
-                self.entries[i].counter = self.hotp_floor(&self.entries[i].secret);
+                let floor = self.hotp_floor(&self.entries[i].secret);
+                moved |= self.entries[i].counter != floor;
+                self.entries[i].counter = floor;
             }
         }
+        moved
     }
 
     /// Remembers the counter of an HOTP entry that goes away (or gets another secret). Zero too:

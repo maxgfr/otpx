@@ -473,7 +473,8 @@ impl Vault {
         let before = (self.inner.data.clone(), self.inner.keyring.clone());
         let change = self.inner.absorb(&other, ms(now)).map_err(err)?;
         let changed = before.0 != self.inner.data || before.1 != self.inner.keyring;
-        let differs = self.inner.data != other.data || self.inner.keyring != other.keyring;
+        let differs =
+            other.levelled || self.inner.data != other.data || self.inner.keyring != other.keyring;
         Ok(json!({ "changed": changed, "differs": differs, "keyring": change == KeyringChange::Adopted }).to_string())
     }
 
