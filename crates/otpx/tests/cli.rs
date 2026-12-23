@@ -1156,6 +1156,37 @@ fn an_export_never_replaces_otpx_own_files() {
 }
 
 #[test]
+fn an_export_does_not_replace_a_folder_set_up_while_it_waits() {
+    let t = tempfile::tempdir().unwrap();
+    let cloud = t.path().join("cloud");
+    std::fs::create_dir(&cloud).unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH]);
+    let remote = cloud.join("vault.otpx");
+    let export = waiting(
+        &d,
+        &[
+            "export",
+            "-f",
+            "aegis",
+            "--encrypt",
+            "--password-stdin",
+            "-o",
+            remote.to_str().unwrap(),
+        ],
+    );
+    d.ok(&["sync", "setup", "folder", cloud.to_str().unwrap()]);
+    let vault = std::fs::read(&remote).unwrap();
+    let out = finish(export, "another long password\n");
+    assert_eq!(code(&out), 2, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("own files"));
+    assert!(std::fs::read(&remote).unwrap() == vault);
+    // Nothing of the export stays next to it.
+    assert_eq!(std::fs::read_dir(&cloud).unwrap().count(), 1);
+}
+
+#[test]
 fn a_folder_remote_is_never_the_vault_itself() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");

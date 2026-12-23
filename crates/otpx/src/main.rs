@@ -297,10 +297,10 @@ impl Ctx {
     }
 
     /// Everything an export may not replace: this device's files, and the vault of the folders it
-    /// syncs with.
-    fn not_for_exports(&self) -> paths::Mine {
+    /// syncs with, as `config` has them.
+    fn not_for_exports(&self, config: &Config) -> paths::Mine {
         let mut mine = self.own_files();
-        for r in &self.config.borrow().remotes {
+        for r in &config.remotes {
             if let config::RemoteKind::Folder { path } = &r.kind {
                 mine.files.push(sync::folder::file_in(path));
             }
@@ -310,12 +310,16 @@ impl Ctx {
 
     /// Refuses a destination of an export before anything is read or asked.
     pub fn check_export(&self, path: &Path) -> anyhow::Result<()> {
-        self.not_for_exports().check(path)
+        self.not_for_exports(&self.config.borrow()).check(path)
     }
 
-    /// Writes an export ([`paths::write_export`]).
+    /// Writes an export ([`paths::write_export`]). A folder may have been set up since
+    /// [`Ctx::check_export`]: the remotes are read again, and stay as they are until the file is
+    /// in its place.
     pub fn write_export(&self, path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-        paths::write_export(path, bytes, &self.not_for_exports())
+        let _lock = config::lock(&self.config_dir)?;
+        let config = Config::load(&self.config_dir)?;
+        paths::write_export(path, bytes, &self.not_for_exports(&config))
     }
 
     /// Refuses a folder to sync with whose vault would be this device's own one: a sync writes
