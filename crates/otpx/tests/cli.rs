@@ -1011,3 +1011,45 @@ fn a_copied_code_can_be_pasted_then_goes() {
     assert!(kept.wait().unwrap().success());
     assert!(next.wait().unwrap().success());
 }
+
+#[test]
+fn input_no_format_reads_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    let good = t.path().join("good.txt");
+    std::fs::write(&good, GH).unwrap();
+    let good = good.to_str().unwrap();
+    for (name, junk) in [
+        ("text", "junk"),
+        ("empty", ""),
+        ("json", "{\"a\":1}"),
+        ("csv", "name,secret\nA,!!!\n"),
+        ("uri", "otpauth://totp/x?secret=!!!"),
+        ("services", "{\"services\":7}"),
+    ] {
+        for extra in [&[][..], &["--dry-run"][..]] {
+            let args = [&["--json", "import", "-", good][..], extra].concat();
+            let out = d.stdin(&args, junk);
+            assert_eq!(code(&out), 2, "{name} {extra:?}");
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            assert!(stdout.contains("\"code\":\"usage\""), "{name}: {stdout}");
+        }
+        // Nor anything of the other file.
+        assert!(d.labels().is_empty(), "{name}");
+    }
+    // An empty backup of a known app is not junk, and one bad line does not stop the others.
+    assert_eq!(code(&d.stdin(&["import", "-"], "{\"services\":[]}")), 0);
+    let csv = "issuer,account,secret,type,counter\nA,a,JBSWY3DPEHPK3PXP,htop,11\nB,b,GEZDGNBVGY3TQOJQ,totp,\n";
+    let out = d.stdin(&["--json", "import", "-"], csv);
+    assert_eq!(code(&out), 0);
+    let last = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .last()
+        .unwrap()
+        .to_owned();
+    let v: Value = serde_json::from_str(&last).unwrap();
+    assert_eq!((&v["added"], &v["skipped"]), (&1.into(), &1.into()));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("htop"));
+    assert_eq!(d.labels(), vec!["B (b)"]);
+}

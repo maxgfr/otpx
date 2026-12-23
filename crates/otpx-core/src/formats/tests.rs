@@ -204,6 +204,29 @@ fn json_backups_never_guess_code_settings() {
     p.counter = 1;
     assert!(google::to_entry(&p).is_ok());
 }
+
+#[test]
+fn a_file_with_nothing_readable_says_so() {
+    let read = |text: &str| import(text.as_bytes(), Format::Auto, None).unwrap();
+    assert!(read("junk").nothing_read().is_some());
+    assert!(read("").nothing_read().is_some());
+    assert!(read("otpauth://totp/x").nothing_read().is_some());
+    assert!(read("name,secret\nA,!!!\n").nothing_read().is_some());
+    assert!(read("[]").nothing_read().is_none());
+    assert!(read(r#"{"services":[]}"#).nothing_read().is_none());
+    assert!(read(r#"{"items":[]}"#).nothing_read().is_none());
+    // Not an empty backup: no list at all.
+    for text in [
+        r#"{"services":7}"#,
+        r#"{"items":{}}"#,
+        r#"{"header":{},"db":{}}"#,
+    ] {
+        assert!(
+            import(text.as_bytes(), Format::Auto, None).is_err(),
+            "{text}"
+        );
+    }
+}
 #[test]
 fn tags_and_notes_survive_where_supported() {
     for fmt in [ExportFormat::Aegis, ExportFormat::Csv] {

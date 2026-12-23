@@ -11,6 +11,7 @@ type Tab = 'scan' | 'image' | 'paste' | 'manual';
 
 /** Explains an import result in one notice. */
 export function report(r: ImportResult): HTMLElement {
+  if (!r.added && !r.duplicates && !r.skipped.length) return notice(t('add.none'), 'error');
   const parts = [tn('add.done', r.added)];
   if (r.duplicates) parts.push(t('add.duplicates', { n: r.duplicates }));
   for (const m of r.missing) parts.push(t('add.missing', { list: m.codes.join(', '), n: m.of }));

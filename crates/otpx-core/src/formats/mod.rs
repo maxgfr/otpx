@@ -176,6 +176,22 @@ impl Imported {
         }
     }
 
+    /// Why nothing at all came out of a file that holds something: it is in no known format, or
+    /// none of its accounts could be read. An empty backup of a known format is fine.
+    pub fn nothing_read(&self) -> Option<String> {
+        if !self.entries.is_empty() {
+            return None;
+        }
+        let links = [Format::Uris, Format::Image].map(Format::name);
+        match self.skipped.len() {
+            0 if links.contains(&self.format) => {
+                Some("no account in it: not a format otpx reads, and no otpauth:// link".into())
+            }
+            0 => None,
+            _ => Some("none of the accounts in it can be read".into()),
+        }
+    }
+
     /// Adds an entry after validation, or records why it was skipped.
     pub(crate) fn push(&mut self, what: &str, entry: Result<Entry>) {
         match entry.and_then(|mut e| e.validate().map(|()| e)) {

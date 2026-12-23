@@ -81,6 +81,7 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     };
     let mut found: Vec<Entry> = Vec::new();
     let mut batches: Vec<Batch> = Vec::new();
+    let mut skipped = 0usize;
     for (name, bytes, path) in &inputs {
         let fmt = if forced == Format::Auto {
             formats::detect(bytes)
@@ -134,6 +135,14 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         for s in &got.skipped {
             ctx.ui.warn(&format!("{name}: skipped {}", ui::clean(s)));
         }
+        // Before anything is imported, whatever the other files hold.
+        if let Some(why) = got.nothing_read() {
+            return Err(fail(
+                exit::USAGE,
+                format!("{name}: {why} (nothing was imported; see `otpx import --help`)"),
+            ));
+        }
+        skipped += got.skipped.len();
         ctx.ui.note(&format!(
             "{name}: {} account(s) ({})",
             got.entries.len(),
@@ -172,7 +181,7 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     }
     ctx.ui.emit(
         "imported",
-        json!({ "added": added, "duplicates": dup, "missing": missing }),
+        json!({ "added": added, "duplicates": dup, "skipped": skipped, "missing": missing }),
     );
     ctx.ui.say(&format!(
         "Imported {added} account(s){}.",
