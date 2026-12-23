@@ -58,10 +58,12 @@ pub fn import(text: &str, password: Option<&str>, mut out: Imported) -> Result<I
 fn entry_of(s: &Value, groups: &[(String, String)]) -> Result<Entry> {
     let otp = &s["otp"];
     let secret = b32::decode(s["secret"].as_str().unwrap_or(""))?;
+    let account = otp["account"].as_str().unwrap_or("");
     let issuer = otp["issuer"]
         .as_str()
         .filter(|i| !i.is_empty())
-        .or(s["name"].as_str())
+        // Every service has a name: it is no issuer when it only repeats the account.
+        .or(s["name"].as_str().filter(|n| *n != account))
         .unwrap_or("");
     let mut e = Entry::new(issuer, otp["account"].as_str().unwrap_or(""), secret);
     e.kind = match otp["tokenType"]

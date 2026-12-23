@@ -40,9 +40,11 @@ pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
 }
 
 fn entry_of(totp: &str, name: &str, user: &str) -> Result<Entry> {
+    // Every item has a name: it is no issuer when it only repeats the account.
+    let name = if name == user { "" } else { name };
     if totp.to_ascii_lowercase().starts_with("otpauth://") {
         let mut e = uri::parse(totp)?;
-        if e.issuer.is_empty() {
+        if e.issuer.is_empty() && e.account != name {
             e.issuer = name.to_owned();
         }
         if e.account.is_empty() || e.account == "unnamed" {

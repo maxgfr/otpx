@@ -68,7 +68,11 @@ fn entry_of(item: &Value) -> Result<Entry> {
     let issuer = item["issuer"].as_str().unwrap_or("");
     let label = item["label"].as_str().unwrap_or("");
     // Old backups put "Issuer - account" or "Issuer:account" in the label.
-    let (issuer, account) = if issuer.is_empty() {
+    let (issuer, account) = if let Some(account) = label.strip_prefix(':')
+        && issuer.is_empty()
+    {
+        (String::new(), account.trim().to_owned())
+    } else if issuer.is_empty() {
         match label.split_once(" - ").or_else(|| label.split_once(':')) {
             Some((i, a)) => (i.trim().to_owned(), a.trim().to_owned()),
             None => (String::new(), label.to_owned()),
@@ -112,7 +116,11 @@ pub fn export(entries: &[Entry]) -> String {
             let mut v = json!({
                 "secret": b32::encode(&e.secret),
                 "issuer": e.issuer,
-                "label": e.account,
+                "label": if e.issuer.is_empty() && e.account.contains(" - ") {
+                    format!(":{}", e.account)
+                } else {
+                    super::name_field(e)
+                },
                 "digits": e.digits,
                 "type": e.kind.as_str().to_ascii_uppercase(),
                 "algorithm": e.algorithm.as_str(),

@@ -501,12 +501,29 @@ pub(crate) fn uuid4() -> Result<String> {
 pub(crate) fn split_label(issuer: &str, name: &str) -> (String, String) {
     let name = name.trim();
     let issuer = issuer.trim();
+    if !issuer.is_empty()
+        && let Some(account) = name
+            .strip_prefix(issuer)
+            .and_then(|rest| rest.strip_prefix(':'))
+    {
+        return (issuer.to_owned(), account.trim().to_owned());
+    }
     if let Some((i, a)) = name.split_once(':')
         && (issuer.is_empty() || i.trim().eq_ignore_ascii_case(issuer))
     {
         return (i.trim().to_owned(), a.trim().to_owned());
     }
     (issuer.to_owned(), name.to_owned())
+}
+
+/// The name field for apps that may hold `Issuer:account` in it: the account alone, or with its
+/// issuer when it would be split on the way back.
+pub(crate) fn name_field(e: &Entry) -> String {
+    if split_label(&e.issuer, &e.account) == (e.issuer.clone(), e.account.clone()) {
+        e.account.clone()
+    } else {
+        format!("{}:{}", e.issuer, e.account)
+    }
 }
 
 #[cfg(test)]

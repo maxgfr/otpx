@@ -66,6 +66,73 @@ fn every_format_round_trips() {
 }
 
 #[test]
+fn awkward_names_round_trip_in_every_format() {
+    let names = [
+        ("ACME:West", "Zoé"),
+        ("ACME", "West:Zoé"),
+        ("ACME", "ACME:x"),
+        ("", "West:Zoé"),
+        ("", "a - b"),
+        ("", "alone"),
+        ("Only issuer", ""),
+        ("a - b", "c - d"),
+        ("Say \"hi\", you", "semi;colon, comma"),
+        ("100% & co?", "x#y/z=1+1"),
+    ];
+    let entries: Vec<Entry> = names
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (issuer, account))| {
+            let e = Entry::new(issuer, account, vec![u8::try_from(i).unwrap() + 1; 20]);
+            let mut steam = e.clone();
+            steam.secret[0] = 99;
+            steam.kind = Kind::Steam;
+            steam.validate().unwrap();
+            [e, steam]
+        })
+        .collect();
+    for (_, fmt, _) in ExportFormat::ALL {
+        let sent: Vec<&Entry> = match fmt {
+            ExportFormat::Paper => continue,
+            ExportFormat::Google => entries.iter().filter(|e| e.kind == Kind::Totp).collect(),
+            _ => entries.iter().collect(),
+        };
+        let out = export(&entries, *fmt, None, 0).unwrap();
+        let back = import(out.as_bytes(), Format::Auto, None).unwrap();
+        assert!(back.skipped.is_empty(), "{fmt:?}: {:?}", back.skipped);
+        let name = |e: &Entry| (e.kind, e.issuer.clone(), e.account.clone());
+        assert_eq!(
+            back.entries.iter().map(name).collect::<Vec<_>>(),
+            sent.into_iter().map(name).collect::<Vec<_>>(),
+            "{fmt:?}"
+        );
+    }
+    // The CSV of an older version, whose URI has no mark for "no issuer".
+    let old = "issuer,account,secret,otpauth\n,West:Zoé,JBSWY3DPEHPK3PXP,otpauth://totp/West%3AZo%C3%A9?secret=JBSWY3DPEHPK3PXP\n";
+    let got = import(old.as_bytes(), Format::Auto, None).unwrap();
+    assert_eq!(
+        (
+            got.entries[0].issuer.as_str(),
+            got.entries[0].account.as_str()
+        ),
+        ("", "West:Zoé")
+    );
+}
+
+#[test]
+fn csv_tags_with_commas_round_trip() {
+    let mut e = samples().remove(0);
+    for tags in [vec!["a, b"], vec!["a, b", "c"], vec!["a", "b"], vec!["a"]] {
+        e.tags = tags.iter().map(|t| (*t).to_owned()).collect();
+        let out = export(std::slice::from_ref(&e), ExportFormat::Csv, None, 0).unwrap();
+        let back = import(out.as_bytes(), Format::Auto, None).unwrap();
+        assert_eq!(back.entries[0].tags, tags);
+    }
+    let other = "name,secret,tags\nA,JBSWY3DPEHPK3PXP,\"work, home\"\n";
+    let back = import(other.as_bytes(), Format::Auto, None).unwrap();
+    assert_eq!(back.entries[0].tags, ["work", "home"]);
+}
+#[test]
 fn tags_and_notes_survive_where_supported() {
     for fmt in [ExportFormat::Aegis, ExportFormat::Csv] {
         let back = round_trip(fmt, None);

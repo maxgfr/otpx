@@ -26,6 +26,16 @@ fn number<T: std::str::FromStr>(what: &str, text: &str, default: T) -> Result<T>
         .map_err(|_| Error::Entry(format!("{what} {text:?} is not a number")))
 }
 
+/// The tags column: `a|b`, or `a,b` from other apps. A `|` anywhere means commas are part of the
+/// names.
+fn tags(text: &str) -> Vec<String> {
+    let sep = if text.contains('|') { '|' } else { ',' };
+    text.split(sep)
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 /// Reads a CSV file.
 pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
     let delim = if text
@@ -131,19 +141,22 @@ pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
                 e.counter = number("counter", get(c_counter), 0)?;
                 e
             };
+            // An issuer-less account with a colon, in the files of older versions: the URI reads
+            // as `issuer:account`, the columns know better.
+            if c_issuer.is_some()
+                && get(c_issuer).is_empty()
+                && get(c_account) == format!("{}:{}", e.issuer, e.account)
+            {
+                e.issuer = String::new();
+                e.account = get(c_account).to_owned();
+            }
             if !get(c_issuer).is_empty() && e.issuer.is_empty() {
                 e.issuer = get(c_issuer).to_owned();
             }
             if !get(c_account).is_empty() && (e.account.is_empty() || e.account == "unnamed") {
                 e.account = get(c_account).to_owned();
             }
-            if !get(c_tags).is_empty() {
-                e.tags = get(c_tags)
-                    .split(['|', ','])
-                    .map(|t| t.trim().to_owned())
-                    .filter(|t| !t.is_empty())
-                    .collect();
-            }
+            e.tags = tags(get(c_tags));
             e.note = get(c_note).to_owned();
             Ok(e)
         })();
@@ -175,6 +188,10 @@ pub fn export(entries: &[Entry]) -> Result<String> {
     ])
     .map_err(err)?;
     for e in entries {
+        let mut tags = e.tags.join("|");
+        if e.tags.len() == 1 && tags.contains(',') {
+            tags.push('|');
+        }
         w.write_record([
             e.issuer.as_str(),
             e.account.as_str(),
@@ -184,7 +201,7 @@ pub fn export(entries: &[Entry]) -> Result<String> {
             &e.period.to_string(),
             e.kind.as_str(),
             &e.counter.to_string(),
-            &e.tags.join("|"),
+            &tags,
             e.note.as_str(),
             &uri::to_uri(e),
         ])

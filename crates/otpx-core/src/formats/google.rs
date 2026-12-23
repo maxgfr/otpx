@@ -125,7 +125,7 @@ pub fn export(entries: &[Entry]) -> Result<Vec<String>> {
                 .iter()
                 .map(|e| OtpParameters {
                     secret: e.secret.clone(),
-                    name: e.account.clone(),
+                    name: super::name_field(e),
                     issuer: e.issuer.clone(),
                     algorithm: match e.algorithm {
                         Algorithm::Sha1 => 1,
