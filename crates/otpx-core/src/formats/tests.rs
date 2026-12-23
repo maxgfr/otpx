@@ -132,6 +132,78 @@ fn csv_tags_with_commas_round_trip() {
     let back = import(other.as_bytes(), Format::Auto, None).unwrap();
     assert_eq!(back.entries[0].tags, ["work", "home"]);
 }
+
+#[test]
+fn csv_types_are_never_guessed() {
+    let csv = "issuer,account,secret,type,counter\n\
+        A,a,JBSWY3DPEHPK3PXP,htop,11\n\
+        B,b,JBSWY3DPEHPK3PXP,,11\n\
+        C,c,JBSWY3DPEHPK3PXP,HOTP,11\n\
+        D,d,JBSWY3DPEHPK3PXP,Totp,0\n\
+        E,e,JBSWY3DPEHPK3PXP,,\n\
+        F,f,JBSWY3DPEHPK3PXP,login,\n\
+        G,g,JBSWY3DPEHPK3PXP,steam,\n\
+        H,h,JBSWY3DPEHPK3PXP,GEZDGNBVGY3TQOJQ,\n";
+    let got = import(csv.as_bytes(), Format::Csv, None).unwrap();
+    assert_eq!(got.skipped.len(), 3, "{:?}", got.skipped);
+    assert!(got.skipped[0].contains("line 2") && got.skipped[0].contains("htop"));
+    assert!(got.skipped[1].contains("line 3") && got.skipped[1].contains("counter"));
+    // A secret in the wrong column is not shown.
+    assert!(!got.skipped[2].contains("GEZDGNBV"), "{:?}", got.skipped);
+    let kinds: Vec<_> = got.entries.iter().map(|e| (e.kind, e.counter)).collect();
+    assert_eq!(
+        kinds,
+        [
+            (Kind::Hotp, 11),
+            (Kind::Totp, 0),
+            (Kind::Totp, 0),
+            (Kind::Totp, 0),
+            (Kind::Steam, 0)
+        ]
+    );
+}
+
+#[test]
+fn json_backups_never_guess_code_settings() {
+    let skipped = |json: String| {
+        let got = import(json.as_bytes(), Format::Auto, None).unwrap();
+        assert!(got.entries.is_empty(), "{json}");
+        assert_eq!(got.skipped.len(), 1, "{json}");
+    };
+    let s = "JBSWY3DPEHPK3PXP";
+    for bad in [
+        r#""digits":300"#,
+        r#""digits":"six""#,
+        r#""period":-30"#,
+        r#""period":4294967296"#,
+        r#""counter":1.5"#,
+        r#""counter":-1"#,
+    ] {
+        skipped(format!(
+            r#"{{"version":1,"header":{{}},"db":{{"entries":[{{"type":"hotp","name":"a","info":{{"secret":"{s}",{bad}}}}}]}}}}"#
+        ));
+        skipped(format!(
+            r#"[{{"type":"HOTP","label":"a","secret":"{s}",{bad}}}]"#
+        ));
+        skipped(format!(
+            r#"{{"services":[{{"name":"a","secret":"{s}","otp":{{"tokenType":"HOTP",{bad}}}}}]}}"#
+        ));
+    }
+    skipped(format!(r#"[{{"type":7,"label":"a","secret":"{s}"}}]"#));
+    skipped(format!(
+        r#"[{{"name":"n","accounts":[{{"name":"a","token":"{s}","length":300}}]}}]"#
+    ));
+    let mut p = google::OtpParameters {
+        secret: vec![1; 10],
+        name: "a".into(),
+        r#type: 1,
+        counter: -1,
+        ..Default::default()
+    };
+    assert!(google::to_entry(&p).is_err());
+    p.counter = 1;
+    assert!(google::to_entry(&p).is_ok());
+}
 #[test]
 fn tags_and_notes_survive_where_supported() {
     for fmt in [ExportFormat::Aegis, ExportFormat::Csv] {

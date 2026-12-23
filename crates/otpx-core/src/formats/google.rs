@@ -93,7 +93,8 @@ pub fn to_entry(p: &OtpParameters) -> Result<Entry> {
     match p.r#type {
         1 => {
             e.kind = Kind::Hotp;
-            e.counter = u64::try_from(p.counter).unwrap_or(0);
+            e.counter = u64::try_from(p.counter)
+                .map_err(|_| Error::Entry(format!("counter {}", p.counter)))?;
         }
         0 | 2 => e.kind = Kind::Totp,
         n => return Err(Error::Entry(format!("unknown type {n}"))),

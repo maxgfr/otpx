@@ -7,9 +7,8 @@ use std::io::Read;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-use super::{Imported, Options};
+use super::{Imported, Options, json_algorithm, json_list, json_number};
 use crate::model::Entry;
-use crate::otp::Algorithm;
 use crate::{Error, Result, b32};
 
 const NAME: &str = "totp-cli";
@@ -79,7 +78,12 @@ pub fn import(bytes: &[u8], how: Options, mut out: Imported) -> Result<Imported>
         .ok_or_else(|| Error::format(NAME, "not a list of namespaces"))?
     {
         let issuer = ns["name"].as_str().unwrap_or("");
-        for acct in ns["accounts"].as_array().into_iter().flatten() {
+        // An empty list is `null` in the files of totp-cli.
+        let accounts: &[Value] = match &ns["accounts"] {
+            Value::Null => &[],
+            list => json_list(NAME, "accounts", list)?,
+        };
+        for acct in accounts {
             let name = acct["name"].as_str().unwrap_or("");
             let entry = (|| -> Result<Entry> {
                 let mut e = Entry::new(
@@ -87,16 +91,16 @@ pub fn import(bytes: &[u8], how: Options, mut out: Imported) -> Result<Imported>
                     name,
                     b32::decode(acct["token"].as_str().unwrap_or(""))?,
                 );
-                if let Some(a) = acct["algorithm"].as_str().filter(|a| !a.is_empty()) {
-                    e.algorithm = Algorithm::parse(a)
-                        .ok_or_else(|| Error::Unsupported(format!("algorithm {a}")))?;
-                }
-                if let Some(l) = acct["length"].as_u64().filter(|l| *l > 0) {
-                    e.digits = u8::try_from(l).unwrap_or(6);
-                }
-                if let Some(p) = acct["timePeriod"].as_u64().filter(|p| *p > 0) {
-                    e.period = u32::try_from(p).unwrap_or(30);
-                }
+                e.algorithm = json_algorithm(&acct["algorithm"])?;
+                // 0 is how totp-cli writes "the default".
+                e.digits = match json_number("length", &acct["length"], 0)? {
+                    0 => e.digits,
+                    n => n,
+                };
+                e.period = match json_number("time period", &acct["timePeriod"], 0)? {
+                    0 => e.period,
+                    n => n,
+                };
                 if let Some(p) = acct["prefix"].as_str().filter(|p| !p.is_empty()) {
                     e.note = format!("totp-cli prefix: {p}");
                 }

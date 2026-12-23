@@ -19,8 +19,10 @@ pub mod totpcli;
 pub mod twofas;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::model::Entry;
+use crate::otp::Algorithm;
 use crate::{Error, Result};
 
 /// A format otpx reads.
@@ -215,7 +217,7 @@ pub fn detect(bytes: &[u8]) -> Format {
         return Format::Otpx;
     }
     if (t.starts_with('{') || t.starts_with('['))
-        && let Ok(v) = serde_json::from_str::<serde_json::Value>(t)
+        && let Ok(v) = serde_json::from_str::<Value>(t)
     {
         if v.get("header").is_some() && v.get("db").is_some() {
             return Format::Aegis;
@@ -524,6 +526,59 @@ pub(crate) fn name_field(e: &Entry) -> String {
     } else {
         format!("{}:{}", e.issuer, e.account)
     }
+}
+
+/// A value of a file as it may be shown in a message: not when it is long enough to be a secret
+/// in the wrong place.
+pub(crate) fn shown(value: &str) -> String {
+    match value.chars().count() {
+        0..=15 => format!("{value:?}"),
+        n => format!("a value of {n} characters"),
+    }
+}
+
+/// A number of a JSON backup. Absent means `default`; what is not a number is an error, because
+/// a guessed setting gives wrong codes.
+pub(crate) fn json_number<T: TryFrom<u64>>(what: &str, v: &Value, default: T) -> Result<T> {
+    let text = match v {
+        Value::Null => return Ok(default),
+        Value::String(s) => s.trim().to_owned(),
+        v => v.to_string(),
+    };
+    if text.is_empty() {
+        return Ok(default);
+    }
+    text.parse::<u64>()
+        .ok()
+        .and_then(|n| T::try_from(n).ok())
+        .ok_or_else(|| Error::Entry(format!("{what}: {} is not valid", shown(&text))))
+}
+
+/// A word of a JSON backup, like [`json_number`].
+pub(crate) fn json_word<'a>(what: &str, v: &'a Value, default: &'a str) -> Result<&'a str> {
+    match v {
+        Value::Null => Ok(default),
+        Value::String(s) if s.trim().is_empty() => Ok(default),
+        Value::String(s) => Ok(s.trim()),
+        _ => Err(Error::Entry(format!("{what} is not a word"))),
+    }
+}
+
+/// The hash algorithm of a JSON backup.
+pub(crate) fn json_algorithm(v: &Value) -> Result<Algorithm> {
+    let name = json_word("algorithm", v, "SHA1")?;
+    Algorithm::parse(name).ok_or_else(|| Error::Unsupported(format!("algorithm: {}", shown(name))))
+}
+
+/// The accounts of a JSON backup: a file without its list is not that format (or is damaged), not
+/// an empty backup.
+pub(crate) fn json_list<'a>(
+    format: &'static str,
+    what: &str,
+    v: &'a Value,
+) -> Result<&'a Vec<Value>> {
+    v.as_array()
+        .ok_or_else(|| Error::format(format, format!("no list of {what}")))
 }
 
 #[cfg(test)]

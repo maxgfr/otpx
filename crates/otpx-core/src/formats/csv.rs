@@ -3,7 +3,7 @@
 //! optional `issuer`/`name`/`title`, `account`/`username`/`login`, `algorithm`, `digits`,
 //! `period`, `type`, `counter`, `tags`, `note`.
 
-use super::Imported;
+use super::{Imported, shown};
 use crate::model::{Entry, Kind};
 use crate::otp::Algorithm;
 use crate::{Error, Result, b32, uri};
@@ -23,7 +23,21 @@ fn number<T: std::str::FromStr>(what: &str, text: &str, default: T) -> Result<T>
         return Ok(default);
     }
     text.parse()
-        .map_err(|_| Error::Entry(format!("{what} {text:?} is not a number")))
+        .map_err(|_| Error::Entry(format!("{what}: {} is not a number", shown(text))))
+}
+
+/// The type column. Password managers put the kind of item there: it says nothing of the code.
+fn kind(text: &str) -> Result<Option<Kind>> {
+    match text.to_ascii_lowercase().as_str() {
+        "" | "login" | "password" => Ok(None),
+        "totp" => Ok(Some(Kind::Totp)),
+        "hotp" => Ok(Some(Kind::Hotp)),
+        "steam" => Ok(Some(Kind::Steam)),
+        _ => Err(Error::Entry(format!(
+            "unknown type {} (totp, hotp or steam)",
+            shown(text)
+        ))),
+    }
 }
 
 /// The tags column: `a|b`, or `a,b` from other apps. A `|` anywhere means commas are part of the
@@ -128,17 +142,19 @@ pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
                 let algo = get(c_algo);
                 if !algo.is_empty() {
                     e.algorithm = Algorithm::parse(algo)
-                        .ok_or_else(|| Error::Unsupported(format!("algorithm {algo}")))?;
+                        .ok_or_else(|| Error::Unsupported(format!("algorithm: {}", shown(algo))))?;
                 }
                 e.digits = number("digits", get(c_digits), e.digits)?;
                 let period = get(c_period).trim_end_matches(['s', 'S']);
                 e.period = number("period", period, e.period)?;
-                e.kind = match get(c_type).to_ascii_lowercase().as_str() {
-                    "hotp" => Kind::Hotp,
-                    "steam" => Kind::Steam,
-                    _ => Kind::Totp,
-                };
+                let kind = kind(get(c_type))?;
                 e.counter = number("counter", get(c_counter), 0)?;
+                if kind.is_none() && e.counter > 0 {
+                    return Err(Error::Entry(
+                        "it has a counter but no type (totp, hotp or steam)".into(),
+                    ));
+                }
+                e.kind = kind.unwrap_or_default();
                 e
             };
             // An issuer-less account with a colon, in the files of older versions: the URI reads

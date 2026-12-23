@@ -5,9 +5,8 @@
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::Imported;
+use super::{Imported, json_algorithm, json_list, json_number, json_word};
 use crate::model::{Entry, Kind};
-use crate::otp::Algorithm;
 use crate::{Error, Result, b32, crypto};
 
 const NAME: &str = "2FAS";
@@ -48,7 +47,7 @@ pub fn import(text: &str, password: Option<&str>, mut out: Imported) -> Result<I
                 .collect()
         })
         .unwrap_or_default();
-    for s in services.as_array().into_iter().flatten() {
+    for s in json_list(NAME, "services", &services)? {
         let name = s["name"].as_str().unwrap_or("").to_owned();
         out.push(&name, entry_of(s, &groups));
     }
@@ -65,10 +64,8 @@ fn entry_of(s: &Value, groups: &[(String, String)]) -> Result<Entry> {
         // Every service has a name: it is no issuer when it only repeats the account.
         .or(s["name"].as_str().filter(|n| *n != account))
         .unwrap_or("");
-    let mut e = Entry::new(issuer, otp["account"].as_str().unwrap_or(""), secret);
-    e.kind = match otp["tokenType"]
-        .as_str()
-        .unwrap_or("TOTP")
+    let mut e = Entry::new(issuer, account, secret);
+    e.kind = match json_word("token type", &otp["tokenType"], "TOTP")?
         .to_ascii_uppercase()
         .as_str()
     {
@@ -77,11 +74,10 @@ fn entry_of(s: &Value, groups: &[(String, String)]) -> Result<Entry> {
         "STEAM" => Kind::Steam,
         other => return Err(Error::Unsupported(format!("{other} tokens"))),
     };
-    e.algorithm = Algorithm::parse(otp["algorithm"].as_str().unwrap_or("SHA1"))
-        .ok_or_else(|| Error::Unsupported(format!("algorithm {}", otp["algorithm"])))?;
-    e.digits = u8::try_from(otp["digits"].as_u64().unwrap_or(6)).unwrap_or(6);
-    e.period = u32::try_from(otp["period"].as_u64().unwrap_or(30)).unwrap_or(30);
-    e.counter = otp["counter"].as_u64().unwrap_or(0);
+    e.algorithm = json_algorithm(&otp["algorithm"])?;
+    e.digits = json_number("digits", &otp["digits"], 6)?;
+    e.period = json_number("period", &otp["period"], 30)?;
+    e.counter = json_number("counter", &otp["counter"], 0)?;
     if let Some(g) = s["groupId"].as_str()
         && let Some((_, n)) = groups.iter().find(|(id, _)| id == g)
     {

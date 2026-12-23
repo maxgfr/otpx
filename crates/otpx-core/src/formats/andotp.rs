@@ -5,9 +5,8 @@
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::Imported;
+use super::{Imported, json_algorithm, json_number, json_word};
 use crate::model::{Entry, Kind};
-use crate::otp::Algorithm;
 use crate::{Error, Result, b32};
 
 const NAME: &str = "andOTP";
@@ -81,9 +80,7 @@ fn entry_of(item: &Value) -> Result<Entry> {
         super::split_label(issuer, label)
     };
     let mut e = Entry::new(&issuer, &account, secret);
-    e.kind = match item["type"]
-        .as_str()
-        .unwrap_or("TOTP")
+    e.kind = match json_word("type", &item["type"], "TOTP")?
         .to_ascii_uppercase()
         .as_str()
     {
@@ -92,11 +89,10 @@ fn entry_of(item: &Value) -> Result<Entry> {
         "STEAM" => Kind::Steam,
         other => return Err(Error::Unsupported(format!("{other} tokens"))),
     };
-    e.algorithm = Algorithm::parse(item["algorithm"].as_str().unwrap_or("SHA1"))
-        .ok_or_else(|| Error::Unsupported(format!("algorithm {}", item["algorithm"])))?;
-    e.digits = u8::try_from(item["digits"].as_u64().unwrap_or(6)).unwrap_or(6);
-    e.period = u32::try_from(item["period"].as_u64().unwrap_or(30)).unwrap_or(30);
-    e.counter = item["counter"].as_u64().unwrap_or(0);
+    e.algorithm = json_algorithm(&item["algorithm"])?;
+    e.digits = json_number("digits", &item["digits"], 6)?;
+    e.period = json_number("period", &item["period"], 30)?;
+    e.counter = json_number("counter", &item["counter"], 0)?;
     e.tags = item["tags"]
         .as_array()
         .map(|t| {

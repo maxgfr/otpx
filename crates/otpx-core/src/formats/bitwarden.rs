@@ -18,7 +18,7 @@ pub fn import(text: &str, mut out: Imported) -> Result<Imported> {
                 .into(),
         ));
     }
-    for item in v["items"].as_array().into_iter().flatten() {
+    for item in super::json_list(NAME, "items", &v["items"])? {
         let Some(totp) = item["login"]["totp"]
             .as_str()
             .filter(|t| !t.trim().is_empty())

@@ -4,9 +4,8 @@
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-use super::Imported;
+use super::{Imported, json_algorithm, json_list, json_number, json_word};
 use crate::model::{Entry, Kind};
-use crate::otp::Algorithm;
 use crate::{Error, Result, b32, crypto};
 
 const NAME: &str = "Aegis";
@@ -114,7 +113,7 @@ pub fn import(text: &str, password: Option<&str>, mut out: Imported) -> Result<I
                 .collect()
         })
         .unwrap_or_default();
-    for item in db["entries"].as_array().into_iter().flatten() {
+    for item in json_list(NAME, "entries", &db["entries"])? {
         let name = item["name"].as_str().unwrap_or("");
         let issuer = item["issuer"].as_str().unwrap_or("");
         out.push(&format!("{issuer} {name}"), entry_of(item, &groups));
@@ -124,7 +123,7 @@ pub fn import(text: &str, password: Option<&str>, mut out: Imported) -> Result<I
 
 fn entry_of(item: &Value, groups: &[(String, String)]) -> Result<Entry> {
     let info = &item["info"];
-    let kind = match item["type"].as_str().unwrap_or("totp") {
+    let kind = match json_word("type", &item["type"], "totp")? {
         "totp" => Kind::Totp,
         "hotp" => Kind::Hotp,
         "steam" => Kind::Steam,
@@ -137,11 +136,10 @@ fn entry_of(item: &Value, groups: &[(String, String)]) -> Result<Entry> {
         secret,
     );
     e.kind = kind;
-    e.algorithm = Algorithm::parse(info["algo"].as_str().unwrap_or("SHA1"))
-        .ok_or_else(|| Error::Unsupported(format!("algorithm {}", info["algo"])))?;
-    e.digits = u8::try_from(info["digits"].as_u64().unwrap_or(6)).unwrap_or(6);
-    e.period = u32::try_from(info["period"].as_u64().unwrap_or(30)).unwrap_or(30);
-    e.counter = info["counter"].as_u64().unwrap_or(0);
+    e.algorithm = json_algorithm(&info["algo"])?;
+    e.digits = json_number("digits", &info["digits"], 6)?;
+    e.period = json_number("period", &info["period"], 30)?;
+    e.counter = json_number("counter", &info["counter"], 0)?;
     e.note = item["note"].as_str().unwrap_or("").to_owned();
     e.favorite = item["favorite"].as_bool().unwrap_or(false);
     // Aegis v3 lists group uuids; older vaults have a single `group` name.
