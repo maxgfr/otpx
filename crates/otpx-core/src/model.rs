@@ -477,9 +477,11 @@ impl VaultData {
         }
     }
 
-    /// Remembers the counter of an HOTP entry that goes away (or gets another secret).
+    /// Remembers the counter of an HOTP entry that goes away (or gets another secret). Zero too:
+    /// another device may have used codes of this entry, and the marker leads to its tombstone,
+    /// where a merge puts the highest counter.
     fn mark_counter(&mut self, entry: &Entry, deleted: Stamp) {
-        if entry.kind != Kind::Hotp || entry.counter == 0 {
+        if entry.kind != Kind::Hotp {
             return;
         }
         let id = format!("{}{}", hotp_mark(&entry.secret), entry.id);
@@ -875,6 +877,22 @@ mod tests {
         assert!(both.entries.is_empty());
         both.add(hotp("Bank", 0), 10, "a").unwrap();
         assert_eq!(both.entries[0].counter, 4);
+    }
+
+    #[test]
+    fn a_deletion_of_an_unused_account_still_counts_uses_elsewhere() {
+        let mut here = VaultData::default();
+        let id = here.add(hotp("Bank", 0), 1, "a").unwrap();
+        let mut there = here.clone();
+        let used = there.use_hotp(&id, 2, "b").unwrap();
+        here.remove(&id, 3, "a").unwrap();
+        for (a, b) in [(&here, &there), (&there, &here)] {
+            let mut both = crate::merge::merge(a, b, 4);
+            assert!(both.entries.is_empty());
+            // The account again, from its first QR code.
+            let back = both.add(hotp("Bank", 0), 5, "a").unwrap();
+            assert_ne!(both.use_hotp(&back, 6, "a").unwrap().code, used.code);
+        }
     }
 
     #[test]
