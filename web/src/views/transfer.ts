@@ -23,7 +23,7 @@ export function transfer(main: HTMLElement): void {
         const r = JSON.parse(
           v.importBytes(await bytesOf(f), 'auto', password, Date.now(), app.device.id),
         ) as ImportResult;
-        changed ||= r.added > 0;
+        changed ||= r.added > 0 || r.advanced > 0;
         if (r.batches.length) missing = stillMissing(seen, r);
         results.push(h('p', { class: 'file-name' }, f.name), report({ ...r, missing: [] }));
       } catch (e) {

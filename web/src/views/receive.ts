@@ -124,7 +124,7 @@ export function receive(main: HTMLElement, link: string): void {
                 if (!v) return;
                 try {
                   const r = JSON.parse(v.addShared(o.share, Date.now(), app.device.id)) as ImportResult;
-                  if (r.added) await app.save();
+                  if (r.added || r.advanced) await app.save();
                   pendingLink.value = null;
                   mount(status, report(r));
                 } catch (e) {

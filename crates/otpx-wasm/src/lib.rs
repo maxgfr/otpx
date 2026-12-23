@@ -3,7 +3,7 @@
 //! values cross the boundary as JSON strings.
 
 use otpx_core::formats::{self, ExportFormat, Format};
-use otpx_core::model::{Entry, Kind, Settings, sort_entries};
+use otpx_core::model::{Added, Entry, Kind, Settings, sort_entries};
 use otpx_core::vault::{KeyringChange, Trust, Unlocked, VaultFile};
 use otpx_core::{share, uri};
 use serde_json::{Value, json};
@@ -254,19 +254,8 @@ impl Vault {
     /// HOTP: the code to use now, and the counter moves on.
     #[wasm_bindgen(js_name = useHotp)]
     pub fn use_hotp(&mut self, id: &str, now: f64, device: &str) -> Result<String, JsError> {
-        let e = self
-            .inner
-            .data
-            .entries
-            .iter()
-            .find(|e| e.id == id)
-            .ok_or_else(|| err("no such account"))?;
-        let code = e.code_at(0).code;
-        self.inner
-            .data
-            .advance_counter(id, ms(now), device)
-            .map_err(err)?;
-        Ok(code)
+        let c = self.inner.data.use_hotp(id, ms(now), device).map_err(err)?;
+        Ok(c.code)
     }
 
     /// Adds every account found in `text` (URIs, transfer links).
@@ -348,8 +337,9 @@ impl Vault {
         Ok(e.secret_b32())
     }
 
-    /// Imports a file of any supported format: `{format, added, duplicates, skipped, batches,
-    /// missing}` (see [`missing_codes`] for the last two).
+    /// Imports a file of any supported format: `{format, added, duplicates, advanced, skipped,
+    /// batches, missing}` (see [`missing_codes`] for the last two). `advanced` are the duplicates
+    /// whose HOTP counter moved on: the vault changed, save it.
     /// Errors starting with `needs-password:` ask for the backup's password.
     #[wasm_bindgen(js_name = importBytes)]
     pub fn import_bytes(
@@ -382,20 +372,23 @@ impl Vault {
         device: &str,
     ) -> Result<String, JsError> {
         let missing = formats::missing_codes(&got.batches);
-        let (mut added, mut dup) = (0, 0);
+        let (mut added, mut dup, mut advanced) = (0, 0, 0);
         for e in got.entries {
-            if self
+            match self
                 .inner
                 .data
                 .add_unique(e, ms(now), device)
                 .map_err(err)?
             {
-                added += 1;
-            } else {
-                dup += 1;
+                Added::New => added += 1,
+                Added::Same => dup += 1,
+                Added::Advanced => {
+                    dup += 1;
+                    advanced += 1;
+                }
             }
         }
-        Ok(json!({ "format": got.format, "added": added, "duplicates": dup, "skipped": got.skipped, "batches": got.batches, "missing": missing }).to_string())
+        Ok(json!({ "format": got.format, "added": added, "duplicates": dup, "advanced": advanced, "skipped": got.skipped, "batches": got.batches, "missing": missing }).to_string())
     }
 
     /// Exports accounts (`ids` JSON array, empty for all) in `format`; `password` encrypts Aegis.

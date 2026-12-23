@@ -47,7 +47,7 @@ export function add(main: HTMLElement, initial: Tab = 'scan'): () => void {
   // A transfer is read one code at a time: with the camera, or image after image.
   const seen: Batch[] = [];
   const added = async (r: ImportResult) => {
-    if (r.added) await app.save();
+    if (r.added || r.advanced) await app.save();
     mount(status, report({ ...r, missing: r.batches.length ? stillMissing(seen, r) : [] }));
   };
   const addText = async (text: string) => {

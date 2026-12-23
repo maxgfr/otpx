@@ -1,6 +1,7 @@
 //! Opening the vault: cached key, Touch ID, PIN or password, and saving changes.
 
 use otpx_core::vault::{KeyringChange, Unlocked, VaultFile};
+use otpx_core::{Entry, VaultData};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -518,27 +519,63 @@ pub fn auto_sync(ctx: &Ctx, s: &mut Session) {
     }
 }
 
+/// Changes the accounts and saves them locally, in one step for every otpx process: `change` sees
+/// what the others wrote meanwhile, and nothing is written between what it checks and the save.
+/// When it fails, nothing changes. The device id is what it signs its changes with.
+pub fn change_local<T>(
+    ctx: &Ctx,
+    s: &mut Session,
+    change: impl FnOnce(&mut VaultData, &str) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let device = ctx.config().device_id;
+    let _lock = ctx.store.lock()?;
+    merge_disk(ctx, s)?;
+    let before = s.vault.data.clone();
+    let done = change(&mut s.vault.data, &device).and_then(|done| {
+        write_locked(ctx, s)?;
+        Ok(done)
+    });
+    if done.is_err() {
+        s.vault.data = before;
+    }
+    done
+}
+
+/// [`change_local`], then syncs when something changed and remotes are set (best effort).
+pub fn change<T>(
+    ctx: &Ctx,
+    s: &mut Session,
+    change: impl FnOnce(&mut VaultData, &str) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let mut changed = false;
+    let done = change_local(ctx, s, |data, device| {
+        let before = data.clone();
+        let done = change(data, device);
+        changed = *data != before;
+        done
+    })?;
+    if changed {
+        auto_sync(ctx, s);
+    }
+    Ok(done)
+}
+
+/// The account `id` as the vault has it now (it may have changed since it was looked up).
+pub fn still_there<'a>(data: &'a VaultData, id: &str) -> anyhow::Result<&'a Entry> {
+    data.entries
+        .iter()
+        .find(|e| e.id == id)
+        .ok_or_else(|| fail(exit::NOT_FOUND, "this account was deleted meanwhile"))
+}
+
 /// The current code of an HOTP account, its counter moved on. One step for every otpx
 /// process: two of them never give the same code.
 pub fn take_hotp(ctx: &Ctx, s: &mut Session, id: &str) -> anyhow::Result<String> {
-    let _lock = ctx.store.lock()?;
-    merge_disk(ctx, s)?;
-    let code = s
-        .vault
-        .data
-        .entries
-        .iter()
-        .find(|e| e.id == id)
-        .ok_or_else(|| fail(exit::NOT_FOUND, "this account was deleted meanwhile"))?
-        .code_at(0)
-        .code;
-    let device = ctx.config().device_id;
-    s.vault
-        .data
-        .advance_counter(id, now_ms(), &device)
-        .map_err(core_failure)?;
-    write_locked(ctx, s)?;
-    Ok(code)
+    change_local(ctx, s, |data, device| {
+        still_there(data, id)?;
+        let code = data.use_hotp(id, now_ms(), device).map_err(core_failure)?;
+        Ok(code.code)
+    })
 }
 
 /// Puts a vault file in place of what is there, if that is still the vault `expected` (`None`: no

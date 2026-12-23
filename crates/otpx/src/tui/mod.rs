@@ -4,13 +4,15 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use otpx_core::model::{Entry, Kind, sort_entries};
+use otpx_core::VaultData;
+use otpx_core::model::{Added, Entry, Kind, sort_entries};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 
+use crate::cmd::entries::add_all;
 use crate::cmd::group_code;
 use crate::session::{self, Session};
 use crate::{Ctx, clipboard, core_failure, exit, fail, now_ms, now_secs, ui};
@@ -55,13 +57,30 @@ impl App {
         self.state.selected().and_then(|i| v.get(i).cloned())
     }
 
-    /// Writes a change to disk at once: the terminal may be closed any time. When it cannot be
-    /// written now (the key changed elsewhere, say), leaving tries again and can ask.
-    fn commit(&mut self, ctx: &Ctx, done: String) {
-        self.changed = true;
-        match session::write_local(ctx, &mut self.session) {
-            Ok(()) => self.flash(done),
-            Err(e) => self.flash(format!("Not saved yet: {e:#}")),
+    /// Makes a change and writes it to disk at once: the terminal may be closed any time. When it
+    /// cannot be written now (the key changed elsewhere, say), leaving tries again and can ask.
+    /// `change` returns what to say.
+    fn commit(
+        &mut self,
+        ctx: &Ctx,
+        mut change: impl FnMut(&mut VaultData, &str) -> anyhow::Result<String>,
+    ) {
+        match session::change_local(ctx, &mut self.session, &mut change) {
+            Ok(done) => {
+                self.changed = true;
+                self.flash(done);
+            }
+            Err(e) => {
+                let device = ctx.config().device_id;
+                let mut data = self.session.vault.data.clone();
+                if change(&mut data, &device).is_ok() {
+                    self.session.vault.data = data;
+                    self.changed = true;
+                    self.flash(format!("Not saved yet: {e:#}"));
+                } else {
+                    self.flash(format!("Not changed: {e:#}"));
+                }
+            }
         }
     }
 
@@ -190,27 +209,11 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
                     otpx_core::formats::Format::Uris,
                     None,
                 ) {
-                    Ok(got) if !got.entries.is_empty() => {
-                        let device = ctx.config().device_id;
-                        let mut n = 0;
-                        for e in got.entries {
-                            if app
-                                .session
-                                .vault
-                                .data
-                                .add_unique(e, now_ms(), &device)
-                                .map_err(core_failure)?
-                            {
-                                n += 1;
-                            }
-                        }
-                        let done = format!("Added {n} account(s)");
-                        if n > 0 {
-                            app.commit(ctx, done);
-                        } else {
-                            app.flash(done);
-                        }
-                    }
+                    Ok(got) if !got.entries.is_empty() => app.commit(ctx, |data, device| {
+                        let merged = add_all(data, device, got.entries.clone())?;
+                        let n = merged.iter().filter(|m| m.how == Added::New).count();
+                        Ok(format!("Added {n} account(s)"))
+                    }),
                     Ok(_) => app.flash("No otpauth:// URI in that text"),
                     Err(e) => app.flash(format!("Not added: {e}")),
                 }
@@ -222,21 +225,15 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
             let id = id.clone();
             app.mode = Mode::Normal;
             if key.code == KeyCode::Char('y') {
-                let device = ctx.config().device_id;
-                let e = app
-                    .session
-                    .vault
-                    .data
-                    .remove(&id, now_ms(), &device)
-                    .map_err(core_failure)?;
-                app.commit(
-                    ctx,
-                    format!(
+                app.commit(ctx, |data, device| {
+                    session::still_there(data, &id)?;
+                    let e = data.remove(&id, now_ms(), device).map_err(core_failure)?;
+                    Ok(format!(
                         "Deleted {} (undo: otpx backup restore 1 --only {})",
                         e.label(),
                         &id[..8]
-                    ),
-                );
+                    ))
+                });
             } else {
                 app.flash("Kept");
             }
@@ -289,15 +286,13 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
                 }
             }
             KeyCode::Char('f') => {
-                if let Some(mut e) = app.selected() {
-                    e.favorite = !e.favorite;
-                    let device = ctx.config().device_id;
-                    app.session
-                        .vault
-                        .data
-                        .update(e, now_ms(), &device)
-                        .map_err(core_failure)?;
-                    app.commit(ctx, String::new());
+                if let Some(shown) = app.selected() {
+                    app.commit(ctx, |data, device| {
+                        let mut e = session::still_there(data, &shown.id)?.clone();
+                        e.favorite = !shown.favorite;
+                        data.update(e, now_ms(), device).map_err(core_failure)?;
+                        Ok(String::new())
+                    });
                 }
             }
             KeyCode::Char('d') | KeyCode::Delete => {

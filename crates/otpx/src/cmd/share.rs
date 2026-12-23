@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use otpx_core::model::Added;
 use otpx_core::share::{self, Share};
 use serde_json::json;
 
@@ -221,20 +222,10 @@ pub fn receive(a: ReceiveArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         return Err(fail(exit::USAGE, "cancelled"));
     }
     let mut s = session::open(ctx)?;
-    let device = ctx.config().device_id;
-    let mut added = 0;
-    for e in shared.entries.iter().cloned() {
-        if s.vault
-            .data
-            .add_unique(e, now_ms(), &device)
-            .map_err(core_failure)?
-        {
-            added += 1;
-        }
-    }
-    if added > 0 {
-        session::save(ctx, &mut s)?;
-    }
+    let merged = session::change(ctx, &mut s, |data, device| {
+        super::entries::add_all(data, device, shared.entries.clone())
+    })?;
+    let added = merged.iter().filter(|m| m.how == Added::New).count();
     ctx.ui.emit(
         "received",
         json!({ "added": added, "count": shared.entries.len() }),
@@ -248,6 +239,7 @@ pub fn receive(a: ReceiveArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             String::new()
         }
     ));
+    super::entries::note_counters(ctx, &merged);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -367,9 +359,14 @@ fn receive_device(ctx: &Ctx, device: &serde_json::Value, yes: bool) -> anyhow::R
 pub fn id(ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let mut s = session::open(ctx)?;
     if s.vault.data.identities.is_empty() {
-        let id = share::new_identity(now_ms()).map_err(core_failure)?;
-        s.vault.data.identities.push(id);
-        session::save(ctx, &mut s)?;
+        session::change(ctx, &mut s, |data, _| {
+            // Another otpx may have made it meanwhile.
+            if data.identities.is_empty() {
+                let id = share::new_identity(now_ms()).map_err(core_failure)?;
+                data.identities.push(id);
+            }
+            Ok(())
+        })?;
     }
     let public = s
         .vault

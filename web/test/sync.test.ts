@@ -104,3 +104,18 @@ test('a password change elsewhere is detected, then adopted with the new passwor
   ).map((e) => e.label);
   expect(labels).toEqual(['AWS (root)', 'GitHub (me)']);
 });
+
+test('used HOTP codes stay used after a deletion and an import', () => {
+  const v = core.Vault.create('pw', 1, 'x');
+  const uri = 'otpauth://hotp/Bank:a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0&issuer=Bank';
+  const id = () => (JSON.parse(v.entries()) as { id: string }[])[0]?.id ?? '';
+  v.addText(uri, 2, 'x');
+  expect(v.useHotp(id(), 3, 'x')).toBe('755224');
+  v.remove(id(), 4, 'x');
+  v.addText(uri, 5, 'x');
+  expect(v.useHotp(id(), 6, 'x')).toBe('287082');
+  // The same account further on elsewhere: the counter follows.
+  const r = JSON.parse(v.addText(uri.replace('counter=0', 'counter=3'), 7, 'x'));
+  expect(r).toMatchObject({ added: 0, duplicates: 1, advanced: 1 });
+  expect(v.useHotp(id(), 8, 'x')).toBe('969429');
+});

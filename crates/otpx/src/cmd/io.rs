@@ -4,8 +4,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use otpx_core::VaultData;
 use otpx_core::formats::{self, Batch, ExportFormat, Format, MissingCodes, missing_codes};
-use otpx_core::model::Entry;
+use otpx_core::model::{Added, Entry};
 use otpx_core::vault::{SlotKind, Unlocked, VaultFile};
 use serde_json::json;
 
@@ -161,24 +162,15 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let mut s = session::open(ctx)?;
-    let device = ctx.config().device_id;
-    let (mut added, mut dup) = (0usize, 0usize);
-    for e in found {
-        let label = e.label();
-        if s.vault
-            .data
-            .add_unique(e, now_ms(), &device)
-            .map_err(core_failure)?
-        {
-            added += 1;
-            ctx.ui.emit("added", json!({ "label": label }));
-        } else {
-            dup += 1;
-        }
+    let merged = session::change(ctx, &mut s, |data, device| {
+        super::entries::add_all(data, device, found)
+    })?;
+    let mut added = 0usize;
+    for m in merged.iter().filter(|m| m.how == Added::New) {
+        added += 1;
+        ctx.ui.emit("added", json!({ "label": m.entry.label() }));
     }
-    if added > 0 {
-        session::save(ctx, &mut s)?;
-    }
+    let dup = merged.len() - added;
     ctx.ui.emit(
         "imported",
         json!({ "added": added, "duplicates": dup, "skipped": skipped, "missing": missing }),
@@ -191,6 +183,7 @@ pub fn import(a: ImportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             String::new()
         }
     ));
+    super::entries::note_counters(ctx, &merged);
     warn_missing(ctx, &missing);
     Ok(ExitCode::SUCCESS)
 }
@@ -491,6 +484,39 @@ pub fn qr(a: QrArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Brings the accounts back as they were in `old` (those matching `only`, or all of them, then
+/// the ones it does not have go). Returns the number of changes.
+fn restore(
+    data: &mut VaultData,
+    device: &str,
+    old: &VaultData,
+    only: Option<&str>,
+) -> anyhow::Result<usize> {
+    let mut changes = 0;
+    for e in old
+        .entries
+        .iter()
+        .filter(|e| only.is_none_or(|q| e.matches(q)))
+    {
+        if data.restore(e, now_ms(), device).map_err(core_failure)? {
+            changes += 1;
+        }
+    }
+    if only.is_none() {
+        let extra: Vec<String> = data
+            .entries
+            .iter()
+            .filter(|e| !old.entries.iter().any(|o| o.id == e.id))
+            .map(|e| e.id.clone())
+            .collect();
+        for id in extra {
+            data.remove(&id, now_ms(), device).map_err(core_failure)?;
+            changes += 1;
+        }
+    }
+    Ok(changes)
+}
+
 /// `otpx backup`.
 #[derive(Debug, clap::Args)]
 pub struct BackupArgs {
@@ -559,9 +585,6 @@ pub fn backup(a: BackupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                 return Err(fail(exit::AUTH, other_key(&file, &s.vault, &path)));
             }
             let old = file.unlock_dek(s.vault.dek()).map_err(core_failure)?;
-            let pick = |e: &Entry| only.as_deref().is_none_or(|q| e.matches(q));
-            let device = ctx.config().device_id;
-            let mut changes = 0;
             if !yes
                 && !ctx
                     .ui
@@ -569,55 +592,9 @@ pub fn backup(a: BackupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             {
                 return Err(fail(exit::USAGE, "cancelled"));
             }
-            for e in old.data.entries.iter().filter(|e| pick(e)) {
-                match s.vault.data.entries.iter().position(|x| x.id == e.id) {
-                    Some(i) => {
-                        let current = &s.vault.data.entries[i];
-                        let mut back = e.clone();
-                        // Used HOTP codes stay used.
-                        back.counter = back.counter.max(current.counter);
-                        back.created = current.created;
-                        back.updated = current.updated.clone();
-                        if back == *current {
-                            continue;
-                        }
-                        s.vault
-                            .data
-                            .update(back, now_ms(), &device)
-                            .map_err(core_failure)?;
-                        changes += 1;
-                    }
-                    None => {
-                        // Back with its id and a new stamp, so it wins over the deletion everywhere.
-                        let mut back = e.clone();
-                        back.updated = s.vault.data.stamp(now_ms(), &device);
-                        s.vault.data.tombstones.retain(|t| t.id != e.id);
-                        s.vault.data.entries.push(back);
-                        changes += 1;
-                    }
-                }
-            }
-            if only.is_none() {
-                let keep: Vec<String> = old.data.entries.iter().map(|e| e.id.clone()).collect();
-                let extra: Vec<String> = s
-                    .vault
-                    .data
-                    .entries
-                    .iter()
-                    .filter(|e| !keep.contains(&e.id))
-                    .map(|e| e.id.clone())
-                    .collect();
-                for id in extra {
-                    s.vault
-                        .data
-                        .remove(&id, now_ms(), &device)
-                        .map_err(core_failure)?;
-                    changes += 1;
-                }
-            }
-            if changes > 0 {
-                session::save(ctx, &mut s)?;
-            }
+            let changes = session::change(ctx, &mut s, |data, device| {
+                restore(data, device, &old.data, only.as_deref())
+            })?;
             ctx.ui.emit("restored", json!({ "changes": changes }));
             ctx.ui.say(&format!(
                 "Restored ({changes} change(s)); the current state is itself a snapshot now."

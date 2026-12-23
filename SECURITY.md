@@ -97,6 +97,9 @@ label of the form `otpx/v3/<purpose>`. The Argon2id costs are constants of the f
   between otpx's sync and the rotation comes back only when that device syncs again.
 - Gists have no conditional write: otpx merges the one revision its write replaced; two writes in
   that instant could still overwrite one of them (GitHub repositories do not have this limit).
+- Used HOTP codes are remembered for an account that is deleted, for 3 years like its deletion. An
+  otpx before this rule does not record it: an account deleted there and imported again can repeat
+  codes.
 - The vault id is not secret: a device link pointing at a repository seeded with an old copy of
   your vault passes the id check. Only use device links you made yourself.
 

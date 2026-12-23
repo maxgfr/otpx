@@ -13,7 +13,10 @@ Import (`otpx import <files…> [--format F] [--dry-run]`, detection is automati
 | totp-cli | `~/.config/totp-cli/credentials` (asks for its password; `--allow-costly` when it says the file is too costly and the user trusts it) |
 | any | text with `otpauth://` links, CSV with a header, QR code images, another otpx vault |
 
-Duplicates (same secret and parameters) are skipped. A Google transfer read in part is imported
+Duplicates (same secret and parameters) are skipped; an HOTP duplicate that is further on moves
+the counter of the account forward, never back. An account otpx cannot read is reported and left
+out (`skipped` counts them in the `imported` event): pass it on. A file with nothing readable in it
+is exit 2 and nothing is imported, not even from the other files of the command. A Google transfer read in part is imported
 with a warning naming the missing QR codes (`missing` in the `imported` event: `[{"codes":[2],"of":3}]`):
 ask the user for those screenshots and import them too.
 

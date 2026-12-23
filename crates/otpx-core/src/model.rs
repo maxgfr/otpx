@@ -312,6 +312,31 @@ fn is_zero(n: &u64) -> bool {
     *n == 0
 }
 
+/// Prefix of the [`Tombstone`] ids that remember the counter of an HOTP secret its entry no
+/// longer has: `hotp:<hash of the secret>:<entry id>`. Every version keeps, merges and syncs
+/// them like any other tombstone (no entry has such an id).
+const HOTP_MARK: &str = "hotp:";
+
+/// The part of an HOTP marker's id that is the same for every entry with this secret.
+fn hotp_mark(secret: &[u8]) -> String {
+    let mut material = b"otpx hotp counter\0".to_vec();
+    material.extend_from_slice(secret);
+    let hash = crate::crypto::sha256_hex(&material);
+    material.zeroize();
+    format!("{HOTP_MARK}{hash}:")
+}
+
+/// What [`VaultData::add_unique`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Added {
+    /// A new entry.
+    New,
+    /// The account was there with a lower HOTP counter: it moved on to the one given.
+    Advanced,
+    /// The account was already there: nothing changed.
+    Same,
+}
+
 /// A `pqbox-max` KEM identity (ML-KEM-1024 + ECDH P-384), shared by every device of the vault
 /// so shares sealed to it open anywhere.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -418,7 +443,56 @@ impl VaultData {
         Stamp::next(&self.max_stamp(), now_ms, device)
     }
 
-    /// Adds an entry (validated, with a new id and stamps). Returns its id.
+    /// The lowest HOTP counter whose code was not given yet for this secret, as far as this vault
+    /// knows: the highest counter of the entries that have it, and of those that had it.
+    pub fn hotp_floor(&self, secret: &[u8]) -> u64 {
+        let live = self
+            .entries
+            .iter()
+            .filter(|e| e.kind == Kind::Hotp && e.secret == secret)
+            .map(|e| e.counter)
+            .max()
+            .unwrap_or(0);
+        if !self.tombstones.iter().any(|t| t.id.starts_with(HOTP_MARK)) {
+            return live;
+        }
+        let mark = hotp_mark(secret);
+        let gone = self.tombstones.iter().filter_map(|t| {
+            let id = t.id.strip_prefix(&mark)?;
+            // The entry may have moved on elsewhere before its deletion got there.
+            let own = self.tombstones.iter().find(|x| x.id == id);
+            Some(t.counter.max(own.map_or(0, |x| x.counter)))
+        });
+        gone.fold(live, u64::max)
+    }
+
+    /// Moves every HOTP entry to the highest counter known for its secret, so two entries of one
+    /// account, or an account that came back under another id, never repeat a code. Counters
+    /// merge on their own (the highest wins), so no stamp changes.
+    pub fn level_counters(&mut self) {
+        for i in 0..self.entries.len() {
+            if self.entries[i].kind == Kind::Hotp {
+                self.entries[i].counter = self.hotp_floor(&self.entries[i].secret);
+            }
+        }
+    }
+
+    /// Remembers the counter of an HOTP entry that goes away (or gets another secret).
+    fn mark_counter(&mut self, entry: &Entry, deleted: Stamp) {
+        if entry.kind != Kind::Hotp || entry.counter == 0 {
+            return;
+        }
+        let id = format!("{}{}", hotp_mark(&entry.secret), entry.id);
+        self.tombstones.retain(|t| t.id != id);
+        self.tombstones.push(Tombstone {
+            id,
+            deleted,
+            counter: entry.counter,
+        });
+    }
+
+    /// Adds an entry (validated, with a new id and stamps). Returns its id. An HOTP counter
+    /// already used for this secret is not used again: the entry starts after it.
     pub fn add(&mut self, mut entry: Entry, now_ms: u64, device: &str) -> Result<String> {
         entry.validate()?;
         entry.id = random_id(16)?;
@@ -426,15 +500,54 @@ impl VaultData {
         entry.updated = self.stamp(now_ms, device);
         let id = entry.id.clone();
         self.entries.push(entry);
+        self.level_counters();
         Ok(id)
     }
 
-    /// Adds `entry` unless an entry for the same account exists. Returns whether it was added.
-    pub fn add_unique(&mut self, entry: Entry, now_ms: u64, device: &str) -> Result<bool> {
-        if self.entries.iter().any(|e| e.same_account(&entry)) {
-            return Ok(false);
+    /// Adds `entry` unless an entry for the same account exists. An HOTP account that comes with
+    /// a higher counter moves on to it: the codes before it were used elsewhere.
+    pub fn add_unique(&mut self, entry: Entry, now_ms: u64, device: &str) -> Result<Added> {
+        let stamp = self.stamp(now_ms, device);
+        if let Some(e) = self.entries.iter_mut().find(|e| e.same_account(&entry)) {
+            if e.kind != Kind::Hotp || entry.counter <= e.counter {
+                return Ok(Added::Same);
+            }
+            e.counter = entry.counter;
+            e.updated = stamp;
+            self.level_counters();
+            return Ok(Added::Advanced);
         }
         self.add(entry, now_ms, device)?;
+        Ok(Added::New)
+    }
+
+    /// Brings `old`, an entry of an earlier state of this vault, back as it was, with its id.
+    /// Used HOTP codes stay used: the counter is the highest one known. Returns whether
+    /// anything changed.
+    pub fn restore(&mut self, old: &Entry, now_ms: u64, device: &str) -> Result<bool> {
+        let mut back = old.clone();
+        if let Some(current) = self.entries.iter().find(|e| e.id == old.id) {
+            back.created = current.created;
+            back.updated = current.updated.clone();
+            back.counter = back.counter.max(current.counter);
+            if back.kind == Kind::Hotp {
+                back.counter = back.counter.max(self.hotp_floor(&back.secret));
+            }
+            if back == *current {
+                return Ok(false);
+            }
+            self.update(back, now_ms, device)?;
+            return Ok(true);
+        }
+        // A new stamp, so it wins over the deletion everywhere.
+        back.updated = self.stamp(now_ms, device);
+        // Versions before the markers left the counter in the tombstone of the entry only.
+        if let Some(t) = self.tombstones.iter().find(|t| t.id == old.id) {
+            back.counter = back.counter.max(t.counter);
+        }
+        self.tombstones.retain(|t| t.id != old.id);
+        self.entries.push(back);
+        self.level_counters();
         Ok(true)
     }
 
@@ -442,20 +555,34 @@ impl VaultData {
     pub fn update(&mut self, mut entry: Entry, now_ms: u64, device: &str) -> Result<()> {
         entry.validate()?;
         let stamp = self.stamp(now_ms, device);
-        let slot = self
+        let pos = self
             .entries
-            .iter_mut()
-            .find(|e| e.id == entry.id)
+            .iter()
+            .position(|e| e.id == entry.id)
             .ok_or_else(|| Error::Entry(format!("no entry with id {}", entry.id)))?;
-        if entry.kind == Kind::Hotp && slot.kind == Kind::Hotp && entry.counter < slot.counter {
-            return Err(Error::Entry(format!(
-                "an HOTP counter only moves forward (it is at {}): every device keeps the highest one",
-                slot.counter
-            )));
+        // A counter left alone goes up with the ones known for the secret; a lower one asked for
+        // is refused.
+        if entry.kind == Kind::Hotp && entry.counter != self.entries[pos].counter {
+            // A merge keeps the highest counter of the entry too, whatever its secret was.
+            let own = match self.entries[pos].kind {
+                Kind::Hotp => self.entries[pos].counter,
+                _ => 0,
+            };
+            let floor = self.hotp_floor(&entry.secret).max(own);
+            if entry.counter < floor {
+                return Err(Error::Entry(format!(
+                    "an HOTP counter only moves forward (it is at {floor}): every device keeps the highest one"
+                )));
+            }
         }
-        entry.created = slot.created;
-        entry.updated = stamp;
-        *slot = entry;
+        entry.created = self.entries[pos].created;
+        entry.updated = stamp.clone();
+        let old = std::mem::replace(&mut self.entries[pos], entry);
+        let now = &self.entries[pos];
+        if now.kind != Kind::Hotp || now.secret != old.secret {
+            self.mark_counter(&old, stamp);
+        }
+        self.level_counters();
         Ok(())
     }
 
@@ -471,10 +598,24 @@ impl VaultData {
         self.tombstones.retain(|t| t.id != id);
         self.tombstones.push(Tombstone {
             id: id.to_owned(),
-            deleted,
+            deleted: deleted.clone(),
             counter: entry.counter,
         });
+        self.mark_counter(&entry, deleted);
         Ok(entry)
+    }
+
+    /// HOTP: the current code, its counter moved on so it is not given again.
+    pub fn use_hotp(&mut self, id: &str, now_ms: u64, device: &str) -> Result<Code> {
+        self.level_counters();
+        let code = self
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| Error::Entry(format!("no entry with id {id}")))?
+            .code_at(0);
+        self.advance_counter(id, now_ms, device)?;
+        Ok(code)
     }
 
     /// HOTP: moves to the next counter and returns the new current code.
@@ -490,7 +631,9 @@ impl VaultData {
         }
         e.counter = e.counter.saturating_add(1);
         e.updated = stamp;
-        Ok(e.code_at(0))
+        let code = e.code_at(0);
+        self.level_counters();
+        Ok(code)
     }
 
     /// Entries matching `query`, favorites first, then by label.
@@ -591,8 +734,8 @@ mod tests {
     #[test]
     fn duplicates_are_skipped() {
         let mut v = VaultData::default();
-        assert!(v.add_unique(entry("A", "x"), 1, "a").unwrap());
-        assert!(!v.add_unique(entry("B", "y"), 2, "a").unwrap());
+        assert_eq!(v.add_unique(entry("A", "x"), 1, "a").unwrap(), Added::New);
+        assert_eq!(v.add_unique(entry("B", "y"), 2, "a").unwrap(), Added::Same);
     }
 
     #[test]
@@ -619,6 +762,119 @@ mod tests {
         higher.counter = 12;
         v.update(higher, 3, "a").unwrap();
         assert_eq!(v.entries.iter().find(|e| e.id == id).unwrap().counter, 12);
+    }
+
+    fn hotp(issuer: &str, counter: u64) -> Entry {
+        let mut e = entry(issuer, "me");
+        e.kind = Kind::Hotp;
+        e.counter = counter;
+        e
+    }
+
+    #[test]
+    fn a_deleted_account_comes_back_after_its_used_codes() {
+        let mut v = VaultData::default();
+        let id = v.add(hotp("Bank", 7), 1, "a").unwrap();
+        let snapshot = v.entries[0].clone();
+        v.remove(&id, 2, "a").unwrap();
+        // Another export of the account, older than what was used here.
+        let second = v.add(hotp("Bank", 3), 3, "a").unwrap();
+        assert_eq!(v.entries[0].counter, 7);
+        let used = v.use_hotp(&second, 4, "a").unwrap();
+        assert_eq!(used.code, snapshot.code_at(0).code);
+        // The snapshot's entry has another id.
+        assert!(v.restore(&snapshot, 5, "a").unwrap());
+        v.remove(&second, 6, "a").unwrap();
+        assert_eq!(
+            (v.entries[0].id.as_str(), v.entries[0].counter),
+            (id.as_str(), 8)
+        );
+        assert_ne!(v.use_hotp(&id, 7, "a").unwrap().code, used.code);
+        // Its own id again, after a deletion that a merge moved on.
+        v.remove(&id, 8, "a").unwrap();
+        assert!(v.restore(&snapshot, 9, "a").unwrap());
+        assert_eq!(v.entries[0].counter, 9);
+        // The deletions made by older versions left the counter with the entry's id only.
+        v.remove(&id, 10, "a").unwrap();
+        v.tombstones.retain(|t| !t.id.starts_with(HOTP_MARK));
+        assert!(v.restore(&snapshot, 11, "a").unwrap());
+        assert_eq!(v.entries[0].counter, 9);
+    }
+
+    #[test]
+    fn two_entries_of_one_hotp_account_never_repeat_a_code() {
+        let mut v = VaultData::default();
+        let a = v.add(hotp("Bank", 0), 1, "a").unwrap();
+        // Not "the same account" for an import: 8 digits.
+        let mut twin = hotp("Bank", 0);
+        twin.digits = 8;
+        let b = v.add(twin, 2, "a").unwrap();
+        v.use_hotp(&a, 3, "a").unwrap();
+        v.use_hotp(&b, 4, "a").unwrap();
+        assert!(v.entries.iter().all(|e| e.counter == 2));
+        // Another secret has its own counter.
+        let mut other = hotp("Bank", 0);
+        other.secret = b"another secret, 20 b".to_vec();
+        v.add(other, 5, "a").unwrap();
+        assert_eq!(v.entries[2].counter, 0);
+    }
+
+    #[test]
+    fn an_import_with_a_higher_counter_moves_the_account_on() {
+        let mut v = VaultData::default();
+        v.add(hotp("Bank", 4), 1, "a").unwrap();
+        assert_eq!(v.add_unique(hotp("Bank", 2), 2, "a").unwrap(), Added::Same);
+        assert_eq!(v.entries[0].counter, 4);
+        assert_eq!(
+            v.add_unique(hotp("Other name", 6), 3, "a").unwrap(),
+            Added::Advanced
+        );
+        assert_eq!((v.entries.len(), v.entries[0].counter), (1, 6));
+        assert_eq!(v.entries[0].updated.t, 3);
+    }
+
+    #[test]
+    fn a_change_of_type_or_secret_does_not_forget_the_counter() {
+        let mut v = VaultData::default();
+        v.add(hotp("Bank", 5), 1, "a").unwrap();
+        let mut e = v.entries[0].clone();
+        e.kind = Kind::Totp;
+        e.counter = 0;
+        v.update(e.clone(), 2, "a").unwrap();
+        e.kind = Kind::Hotp;
+        v.update(e.clone(), 3, "a").unwrap();
+        assert_eq!(v.entries[0].counter, 5);
+        e = v.entries[0].clone();
+        e.secret = b"another secret, 20 b".to_vec();
+        e.counter = 9;
+        v.update(e.clone(), 4, "a").unwrap();
+        e.secret = b"12345678901234567890".to_vec();
+        e.counter = 6;
+        assert!(v.update(e.clone(), 5, "a").is_err());
+        e.kind = Kind::Totp;
+        v.update(e.clone(), 6, "a").unwrap();
+        e.kind = Kind::Hotp;
+        e.counter = 4;
+        assert!(v.update(e.clone(), 7, "a").is_err());
+        e.counter = 5;
+        v.update(e, 8, "a").unwrap();
+        assert_eq!(v.entries[0].counter, 5);
+    }
+
+    #[test]
+    fn a_deletion_that_missed_uses_elsewhere_still_counts_them() {
+        let mut here = VaultData::default();
+        let id = here.add(hotp("Bank", 0), 1, "a").unwrap();
+        let mut there = here.clone();
+        for t in 2..6 {
+            there.use_hotp(&id, t, "b").unwrap();
+        }
+        here.use_hotp(&id, 7, "a").unwrap();
+        here.remove(&id, 8, "a").unwrap();
+        let mut both = crate::merge::merge(&here, &there, 9);
+        assert!(both.entries.is_empty());
+        both.add(hotp("Bank", 0), 10, "a").unwrap();
+        assert_eq!(both.entries[0].counter, 4);
     }
 
     #[test]

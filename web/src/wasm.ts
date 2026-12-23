@@ -41,6 +41,8 @@ export interface ImportResult {
   format: string;
   added: number;
   duplicates: number;
+  /** Duplicates whose HOTP counter moved on: the vault changed. */
+  advanced: number;
   skipped: string[];
   /** QR codes of Google transfers read by this import. */
   batches: Batch[];

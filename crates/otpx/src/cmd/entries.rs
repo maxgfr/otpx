@@ -2,7 +2,8 @@
 
 use std::process::ExitCode;
 
-use otpx_core::model::{Entry, Kind, sort_entries};
+use otpx_core::VaultData;
+use otpx_core::model::{Added, Entry, Kind, sort_entries};
 use otpx_core::otp::Algorithm;
 use serde_json::json;
 
@@ -197,43 +198,79 @@ pub fn add(a: AddArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         e.validate().map_err(core_failure)?;
     }
     let mut s = session::open(ctx)?;
-    let device = ctx.config().device_id;
-    let mut added = 0;
-    for e in entries {
-        let label = e.label();
-        if s.vault.data.entries.iter().any(|x| x.same_account(&e)) {
-            ctx.ui.warn(&format!(
-                "{} is already in the vault (same secret): skipped",
-                ui::clean(&label)
-            ));
-            continue;
+    let merged = session::change(ctx, &mut s, |data, device| add_all(data, device, entries))?;
+    for a in &merged {
+        let label = a.entry.label();
+        let label = ui::clean(&label);
+        match a.how {
+            Added::New => {
+                ctx.ui.emit("added", entry_json(&a.entry));
+                let c = a.entry.code_at(now_secs());
+                ctx.ui.say(&format!(
+                    "Added {label}  {}",
+                    ctx.ui.paint(&group_code(&c.code), "1")
+                ));
+            }
+            Added::Same | Added::Advanced => ctx.ui.warn(&format!(
+                "{label} is already in the vault (same secret): skipped"
+            )),
         }
-        let id = s
-            .vault
-            .data
-            .add(e, now_ms(), &device)
-            .map_err(core_failure)?;
-        let e = s
-            .vault
-            .data
-            .entries
-            .iter()
-            .find(|x| x.id == id)
-            .expect("just added");
-        ctx.ui.emit("added", entry_json(e));
-        let c = e.code_at(now_secs());
-        ctx.ui.say(&format!(
-            "Added {}  {}",
-            ui::clean(&label),
-            ctx.ui.paint(&group_code(&c.code), "1")
-        ));
-        added += 1;
     }
-    if added > 0 {
-        session::save(ctx, &mut s)?;
-    }
+    note_counters(ctx, &merged);
     super::io::warn_missing(ctx, &missing);
     Ok(ExitCode::SUCCESS)
+}
+
+/// An account given to [`add_all`], as the vault has it after.
+pub struct Merged {
+    /// What was done.
+    pub how: Added,
+    /// The entry of the vault.
+    pub entry: Entry,
+    /// The HOTP counter it came with.
+    pub came_with: u64,
+}
+
+/// Adds accounts to the vault (see [`VaultData::add_unique`]).
+pub fn add_all(
+    data: &mut VaultData,
+    device: &str,
+    entries: Vec<Entry>,
+) -> anyhow::Result<Vec<Merged>> {
+    let mut out = Vec::new();
+    for e in entries {
+        let given = e.clone();
+        let how = data.add_unique(e, now_ms(), device).map_err(core_failure)?;
+        let entry = match how {
+            Added::New => data.entries.last(),
+            _ => data.entries.iter().find(|x| x.same_account(&given)),
+        };
+        out.push(Merged {
+            how,
+            entry: entry.cloned().unwrap_or_else(|| given.clone()),
+            came_with: given.counter,
+        });
+    }
+    Ok(out)
+}
+
+/// Says which HOTP counters are not the ones given, and why.
+pub fn note_counters(ctx: &Ctx, merged: &[Merged]) {
+    for m in merged.iter().filter(|m| m.entry.kind == Kind::Hotp) {
+        let label = m.entry.label();
+        let label = ui::clean(&label);
+        let now = m.entry.counter;
+        match m.how {
+            Added::New if now > m.came_with => ctx.ui.note(&format!(
+                "{label} starts at counter {now}, not {}: the codes before it were used here.",
+                m.came_with
+            )),
+            Added::Advanced => ctx.ui.note(&format!(
+                "{label} moves on to counter {now}: the codes before it were used elsewhere."
+            )),
+            _ => {}
+        }
+    }
 }
 
 /// `otpx list`.
@@ -488,7 +525,20 @@ pub struct EditArgs {
 /// Changes an account.
 pub fn edit(a: EditArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let mut s = session::open(ctx)?;
-    let mut e = resolve(&s.vault.data, &a.query)?.clone();
+    let id = resolve(&s.vault.data, &a.query)?.id.clone();
+    let e = session::change(ctx, &mut s, |data, device| {
+        // Only what was asked changes: the rest is as the vault has it now.
+        let e = edited(session::still_there(data, &id)?.clone(), a)?;
+        data.update(e, now_ms(), device).map_err(core_failure)?;
+        Ok(session::still_there(data, &id)?.clone())
+    })?;
+    ctx.ui.emit("updated", entry_json(&e));
+    ctx.ui.say(&format!("Updated {}.", ui::clean(&e.label())));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `e` with the changes of `otpx edit`.
+fn edited(mut e: Entry, a: EditArgs) -> anyhow::Result<Entry> {
     if let Some(v) = a.issuer {
         e.issuer = v;
     }
@@ -524,15 +574,7 @@ pub fn edit(a: EditArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     if let Some(v) = a.counter {
         e.counter = v;
     }
-    let device = ctx.config().device_id;
-    s.vault
-        .data
-        .update(e.clone(), now_ms(), &device)
-        .map_err(core_failure)?;
-    session::save(ctx, &mut s)?;
-    ctx.ui.emit("updated", entry_json(&e));
-    ctx.ui.say(&format!("Updated {}.", ui::clean(&e.label())));
-    Ok(ExitCode::SUCCESS)
+    Ok(e)
 }
 
 /// `otpx remove`.
@@ -557,12 +599,10 @@ pub fn remove(a: RemoveArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     {
         return Err(fail(exit::USAGE, "cancelled"));
     }
-    let device = ctx.config().device_id;
-    s.vault
-        .data
-        .remove(&e.id, now_ms(), &device)
-        .map_err(core_failure)?;
-    session::save(ctx, &mut s)?;
+    session::change(ctx, &mut s, |data, device| {
+        session::still_there(data, &e.id)?;
+        data.remove(&e.id, now_ms(), device).map_err(core_failure)
+    })?;
     ctx.ui
         .emit("removed", json!({ "id": e.id, "label": e.label() }));
     ctx.ui.say(&format!(

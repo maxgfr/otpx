@@ -1309,6 +1309,76 @@ fn a_change_never_lands_on_another_vault() {
 }
 
 #[test]
+fn used_hotp_codes_stay_used_after_a_deletion_an_import_and_a_restore() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    let at7 = HOTP.replace("counter=0", "counter=7");
+    d.ok(&["add", &at7]);
+    let snap = t.path().join("snap.otpx");
+    let snap = snap.to_str().unwrap();
+    d.ok(&["export", "-f", "otpx", "-o", snap]);
+    let list = t.path().join("list.txt");
+    std::fs::write(&list, &at7).unwrap();
+    let list = list.to_str().unwrap();
+    let mut used = Vec::new();
+    let mut take = || {
+        let c = d.ok(&["code", "bank"]).trim().to_owned();
+        assert!(!used.contains(&c), "{c} given twice, after {used:?}");
+        used.push(c);
+    };
+    // The account gets a new id: the snapshot has another one.
+    d.ok(&["rm", "bank", "--yes"]);
+    d.ok(&["import", list]);
+    take();
+    d.ok(&["backup", "restore", snap, "--yes"]);
+    take();
+    // Deleted and back through each way in, with the counter it had long ago.
+    for back in [
+        vec!["import", list],
+        vec!["add", &at7],
+        vec!["backup", "restore", snap, "--only", "bank", "--yes"],
+        vec!["backup", "restore", snap, "--yes"],
+    ] {
+        d.ok(&["rm", "bank", "--yes"]);
+        d.ok(&back);
+        take();
+    }
+    // Two entries of the account at once.
+    d.ok(&["rm", "bank", "--yes"]);
+    d.ok(&["import", list]);
+    d.ok(&["edit", "bank", "--issuer", "Twin"]);
+    d.ok(&["backup", "restore", snap, "--only", "bank", "--yes"]);
+    assert_eq!(d.labels().len(), 2);
+    take();
+    let twin = || d.ok(&["code", "twin"]).trim().to_owned();
+    let (a, b) = (twin(), twin());
+    assert!(a != b && !used.contains(&a) && !used.contains(&b));
+    // An export has the counter to go on with.
+    assert!(
+        d.ok(&["export", "-f", "uris", "--stdout"])
+            .matches("counter=16")
+            .count()
+            == 2
+    );
+}
+
+#[test]
+fn an_import_ahead_of_the_vault_moves_the_counter_on() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", HOTP]);
+    let ahead = t.path().join("phone.txt");
+    std::fs::write(&ahead, HOTP.replace("counter=0", "counter=4")).unwrap();
+    let out = d.run(&["import", ahead.to_str().unwrap()]);
+    assert_eq!(code(&out), 0);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("counter 4"));
+    assert_eq!(d.json(&["show", "bank"])[0]["counter"], 4);
+    assert_eq!(d.labels().len(), 1);
+}
+
+#[test]
 fn input_no_format_reads_is_refused() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");

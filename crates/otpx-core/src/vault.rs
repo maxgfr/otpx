@@ -492,8 +492,9 @@ impl VaultFile {
             return Err(Error::Decrypt);
         }
         let plain = crypto::open(dek, &content_aad(&self.id, &self.key_id), &unb64(&self.ct)?)?;
-        let data: VaultData =
+        let mut data: VaultData =
             serde_json::from_slice(&plain).map_err(|e| Error::format("vault content", e))?;
+        data.level_counters();
         Ok(Unlocked {
             id: self.id.clone(),
             opened_by: None,
@@ -911,6 +912,7 @@ impl Unlocked {
             ));
         }
         self.data = crate::merge::merge(&self.data, &other.data, now_ms);
+        self.data.level_counters();
         let before = self.keyring.clone();
         let (slots, removed) = merge_slots(&self.keyring, &other.keyring);
         self.keyring.slots = slots;
@@ -1012,6 +1014,7 @@ impl Unlocked {
             ));
         }
         self.data = crate::merge::merge(&self.data, &other.data, now_ms);
+        self.data.level_counters();
         if !self.data.keys.iter().any(|k| k.id == self.key_id) {
             self.data.keys.push(OldKey {
                 id: self.key_id.clone(),
@@ -1042,6 +1045,7 @@ impl Unlocked {
     /// entries only; the keyring stays).
     pub fn absorb_own(&mut self, older: &Unlocked, now_ms: u64) {
         self.data = crate::merge::merge(&self.data, &older.data, now_ms);
+        self.data.level_counters();
     }
 
     /// Encrypts device-local data (the web app's sync settings) with a key derived from the DEK.
