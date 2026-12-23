@@ -163,6 +163,9 @@ const en = {
   'transfer.drops.tags': 'This format has no place for tags. They stay in otpx only: {list}',
   'transfer.drops.notes': 'This format has no place for notes. They stay in otpx only: {list}',
   'transfer.drops.anyway': 'Download anyway',
+  'transfer.empty': 'There is no account to export yet.',
+  'transfer.google.none':
+    'Google Authenticator can take none of these accounts, so nothing was written: {list}. It has no Steam accounts, no period other than 30 s, and only 6 or 8 digits.',
   'transfer.phone': 'Move to a phone',
   'transfer.phone.lead':
     "Show Google Authenticator transfer codes and scan them in Google Authenticator, Aegis, 2FAS or Microsoft Authenticator's import.",
@@ -477,6 +480,9 @@ const de: Record<Key, string> = {
   'transfer.drops.tags': 'Dieses Format hat keinen Platz für Schlagwörter. Sie bleiben nur in otpx: {list}',
   'transfer.drops.notes': 'Dieses Format hat keinen Platz für Notizen. Sie bleiben nur in otpx: {list}',
   'transfer.drops.anyway': 'Trotzdem herunterladen',
+  'transfer.empty': 'Es gibt noch kein Konto zum Exportieren.',
+  'transfer.google.none':
+    'Google Authenticator kann keines dieser Konten übernehmen, daher wurde nichts geschrieben: {list}. Es kennt keine Steam-Konten, keine andere Periode als 30 s und nur 6 oder 8 Ziffern.',
   'transfer.phone': 'Auf ein Telefon übertragen',
   'transfer.phone.lead':
     'Zeigt Google-Authenticator-Übertragungscodes zum Scannen in Google Authenticator, Aegis, 2FAS oder im Import von Microsoft Authenticator.',

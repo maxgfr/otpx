@@ -489,7 +489,13 @@ pub fn export(
             }
             s
         }
-        ExportFormat::Google => google::export(entries)?.join("\n") + "\n",
+        ExportFormat::Google => {
+            let codes = google::export(entries)?;
+            if codes.is_empty() {
+                return Err(Error::Entry(google::NOTHING.into()));
+            }
+            codes.join("\n") + "\n"
+        }
         ExportFormat::Aegis => aegis::export(entries, password)?,
         ExportFormat::TwoFas => twofas::export(entries, now_ms),
         ExportFormat::AndOtp => andotp::export(entries),

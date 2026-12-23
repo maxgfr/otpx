@@ -227,6 +227,16 @@ fn a_file_with_nothing_readable_says_so() {
         );
     }
 }
+
+#[test]
+fn a_google_export_without_any_account_is_refused() {
+    let steam = &samples()[2..3];
+    assert!(google::export(steam).unwrap().is_empty());
+    let err = export(steam, ExportFormat::Google, None, 0).unwrap_err();
+    assert!(err.to_string().contains("Google Authenticator"), "{err}");
+    assert!(export(&samples(), ExportFormat::Google, None, 0).is_ok());
+}
+
 #[test]
 fn tags_and_notes_survive_where_supported() {
     for fmt in [ExportFormat::Aegis, ExportFormat::Csv] {

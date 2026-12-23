@@ -4,7 +4,7 @@ import { h, icon, mount, rich, svgUrl } from '../dom';
 import { t } from '../i18n';
 import { app } from '../state';
 import { button, bytesOf, download, field, input, notice, pageHead, select } from '../ui';
-import { type Batch, core, type ImportResult, type MissingCodes, message } from '../wasm';
+import { accounts, type Batch, core, type ImportResult, type MissingCodes, message } from '../wasm';
 import { report, stillMissing } from './add';
 
 export function transfer(main: HTMLElement): void {
@@ -68,6 +68,19 @@ export function transfer(main: HTMLElement): void {
   );
   const pw = input({ type: 'password', autocomplete: 'new-password' });
   const exportStatus = h('div', { class: 'form-status', 'aria-live': 'polite' });
+  /** The Google transfer codes, and what cannot go there. */
+  const google = () => JSON.parse(v.googleTransfer('')) as { codes: string[]; left_out: string[] };
+  /** Why `format` would hold no account at all, if so: such a file is not made. */
+  const nothing = (format: string): HTMLElement | null => {
+    if (!accounts(v).length) return notice(t('transfer.empty'), 'error');
+    if (format !== 'google') return null;
+    const g = google();
+    if (g.codes.length) return null;
+    return notice(t('transfer.google.none', { list: g.left_out.join(', ') }), 'error');
+  };
+  /** The accounts Google Authenticator cannot take, as a notice. */
+  const leftOut = (list: string[]): HTMLElement[] =>
+    list.length ? [notice(t('transfer.phone.leftout', { list: list.join(', ') }), 'warn')] : [];
   /** What `format` has no place for, as notices. */
   const drops = (format: string): HTMLElement[] => {
     const d = JSON.parse(v.dropped(format, '')) as { tags: string[]; notes: string[] };
@@ -103,7 +116,12 @@ export function transfer(main: HTMLElement): void {
       class: 'form',
       onsubmit: ((e: Event) => {
         e.preventDefault();
-        const lost = drops(fmt.value);
+        const none = nothing(fmt.value);
+        if (none) {
+          mount(exportStatus, none);
+          return;
+        }
+        const lost = [...(fmt.value === 'google' ? leftOut(google().left_out) : []), ...drops(fmt.value)];
         if (!lost.length) {
           write();
           return;
@@ -123,7 +141,12 @@ export function transfer(main: HTMLElement): void {
 
   const phone = h('div', { class: 'qr-box' });
   const showPhone = () => {
-    const g = JSON.parse(v.googleTransfer('')) as { codes: string[]; left_out: string[] };
+    const none = nothing('google');
+    if (none) {
+      mount(phone, none);
+      return;
+    }
+    const g = google();
     let i = 0;
     const step = () => {
       const c = g.codes[i];
@@ -156,9 +179,7 @@ export function transfer(main: HTMLElement): void {
             : button(t('close'), () => mount(phone), {}),
         ),
         ...drops('google'),
-        g.left_out.length
-          ? notice(t('transfer.phone.leftout', { list: g.left_out.join(', ') }), 'warn')
-          : null,
+        ...leftOut(g.left_out),
       );
     };
     step();

@@ -252,6 +252,12 @@ pub fn export(a: ExportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         }
         v
     };
+    if entries.is_empty() {
+        return Err(fail(
+            exit::NOT_FOUND,
+            "no account to export: nothing was written",
+        ));
+    }
     entries.sort_by_key(|x| x.label().to_lowercase());
     let mut count = entries.len();
     let dropped = formats::dropped(&entries, fmt);
@@ -265,6 +271,12 @@ pub fn export(a: ExportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         for l in formats::google::not_exportable(&entries) {
             ctx.ui.warn(&format!("{} cannot go to Google Authenticator (Steam, a period other than 30 s, or not 6 or 8 digits): left out", ui::clean(&l)));
             count -= 1;
+        }
+        if count == 0 {
+            return Err(fail(
+                exit::USAGE,
+                format!("{}: nothing was written", formats::google::NOTHING),
+            ));
         }
     }
     if a.qr {

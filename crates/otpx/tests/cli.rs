@@ -1013,6 +1013,27 @@ fn a_copied_code_can_be_pasted_then_goes() {
 }
 
 #[test]
+fn an_export_that_would_be_empty_is_not_written() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    let p = t.path().join("out");
+    let o = p.to_str().unwrap();
+    assert_eq!(code(&d.run(&["export", "-f", "uris", "-o", o])), 4);
+    d.ok(&["add", "otpauth://steam/Steam:gamer?secret=JBSWY3DPEHPK3PXP"]);
+    let out = d.run(&["export", "-f", "google", "-o", o]);
+    assert_eq!(code(&out), 2);
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        err.contains("Steam (gamer)") && err.contains("nothing was written"),
+        "{err}"
+    );
+    let out = d.run(&["export", "-f", "google", "--stdout"]);
+    assert_eq!((code(&out), out.stdout.len()), (2, 0));
+    assert!(!p.exists());
+}
+
+#[test]
 fn input_no_format_reads_is_refused() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");

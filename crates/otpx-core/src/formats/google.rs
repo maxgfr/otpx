@@ -153,6 +153,9 @@ pub fn export(entries: &[Entry]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Why an export with no account in it is not written.
+pub const NOTHING: &str = "none of these accounts can go to Google Authenticator (it has no Steam accounts, no period other than 30 s, and only 6 or 8 digits)";
+
 /// Entries [`export`] leaves out, by label.
 pub fn not_exportable(entries: &[Entry]) -> Vec<String> {
     entries

@@ -351,3 +351,29 @@ test('an export names the tags and notes it drops before the download', async ({
   await page.getByRole('button', { name: 'Download', exact: true }).click();
   await kept;
 });
+
+test('a Google export that would hold no account is refused and says why', async ({ page }) => {
+  await createVault(page);
+  let downloads = 0;
+  page.on('download', () => {
+    downloads += 1;
+  });
+  await page.goto('/#/transfer');
+  await page.getByLabel('Format').selectOption('uris');
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+  await expect(page.getByText('There is no account to export yet.')).toBeVisible();
+
+  await page.goto('/#/add');
+  await page.getByRole('tab', { name: 'Paste' }).click();
+  await page.getByLabel('Links').fill('otpauth://steam/Steam:gamer?secret=JBSWY3DPEHPK3PXP');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByText('Added 1 account.')).toBeVisible();
+  await page.goto('/#/transfer');
+  await page.getByLabel('Format').selectOption('google');
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+  const none = page.getByText('nothing was written: Steam (gamer)');
+  await expect(none).toHaveCount(1);
+  await page.getByRole('button', { name: 'Show the codes' }).click();
+  await expect(none).toHaveCount(2);
+  expect(downloads).toBe(0);
+});
