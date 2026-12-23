@@ -428,6 +428,34 @@ fn image_from(size: u32, dark: impl Fn(u32, u32) -> bool) -> Vec<u8> {
 }
 
 /// A fake GitHub Contents API: one file, sha-checked writes, and a forced conflict.
+/// The database was made by hand with the table and columns of the app's, not on a phone.
+#[test]
+fn a_microsoft_authenticator_database_is_read() {
+    let t = tempfile::tempdir().unwrap();
+    let a = Device::new(t.path(), "a");
+    a.init();
+    let db = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/PhoneFactor");
+    let events = a.json(&["import", db]);
+    let done = events.iter().find(|v| v["event"] == "imported").unwrap();
+    // The third account is a work account, which has no secret to import.
+    assert_eq!(
+        (&done["added"], &done["skipped"]),
+        (&2.into(), &1.into()),
+        "{done}"
+    );
+    let uris = a.ok(&["export", "--format", "uris", "--stdout"]);
+    for (secret, digits) in [
+        ("JBSWY3DPEHPK3PXP", "digits=6"),
+        ("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "digits=8"),
+    ] {
+        assert!(
+            uris.lines()
+                .any(|l| l.contains(&format!("secret={secret}&")) && l.contains(digits)),
+            "{secret} {digits}: {uris}"
+        );
+    }
+}
+
 #[test]
 fn github_remote_with_conflicts() {
     #[derive(Default)]
