@@ -335,12 +335,14 @@ fn receive_device(ctx: &Ctx, device: &serde_json::Value, yes: bool) -> anyhow::R
     let names: Vec<String> = setup.remotes.iter().map(|r| r.name.clone()).collect();
     ctx.update_config(|c| {
         for r in &setup.remotes {
-            c.remotes.retain(|x| x.name != r.name);
-            c.remotes.push(Remote {
-                last_sync: 0,
-                unverified: None,
-                ..r.clone()
-            });
+            // One that is here keeps what its last write still has to be checked against.
+            if c.remote(&r.name).is_none() {
+                c.remotes.push(Remote {
+                    last_sync: 0,
+                    unverified: None,
+                    ..r.clone()
+                });
+            }
         }
     })?;
     ctx.ui.emit("device_setup", json!({ "remotes": names }));
@@ -349,7 +351,8 @@ fn receive_device(ctx: &Ctx, device: &serde_json::Value, yes: bool) -> anyhow::R
         names.len(),
         names.join(", ")
     ));
-    if let Some(r) = setup.remotes.first() {
+    let cfg = ctx.config();
+    if let Some(r) = setup.remotes.first().and_then(|r| cfg.remote(&r.name)) {
         let backend = crate::sync::backend(ctx, r)?;
         super::sync::attach(ctx, r, backend.as_ref(), false, &mut || Ok(()), &mut |v| {
             crate::sync::keep_unverified(ctx, &r.name, v)

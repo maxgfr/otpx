@@ -50,6 +50,13 @@ function setup(r: RemoteConfig): string {
   return JSON.stringify({ ...r, lastSync: 0, seenKey: '' });
 }
 
+/** `old` with what the user set up again, and what it recorded since the first time. */
+function merged(old: RemoteConfig, again: RemoteConfig): RemoteConfig {
+  // A file picked again is a new remote: finding it empty is no loss.
+  const lastSync = again.kind === 'file' ? again.lastSync : old.lastSync;
+  return { ...old, ...again, lastSync } as RemoteConfig;
+}
+
 /** Runs `fn` alone among the tabs of this browser: what it reads from the store is still there
  *  when it writes. */
 function exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -181,7 +188,7 @@ export class App {
     this.vault = vault;
     this.remotes = this.pending;
     this.pending = [];
-    this.known.clear();
+    this.known = new Map();
     await this.save(false);
     this.touch();
     this.emit();
@@ -211,8 +218,13 @@ export class App {
     return true;
   }
 
-  /** `mine` with what another tab added, removed or changed in the stored remotes. */
-  private async mergeRemotes(vault: Vault, mine: RemoteConfig[]): Promise<RemoteConfig[]> {
+  /** `mine` with what another tab added, removed or changed in the stored remotes. `known` is the
+   *  one `mine` goes with: a save that waits for the lock may be overtaken by another one. */
+  private async mergeRemotes(
+    vault: Vault,
+    mine: RemoteConfig[],
+    known: typeof this.known,
+  ): Promise<RemoteConfig[]> {
     const sealed = await this.store.get<string>(`local:${vault.id()}`);
     let theirs: RemoteConfig[];
     try {
@@ -220,13 +232,16 @@ export class App {
     } catch {
       return mine;
     }
-    const changedHere = (r: RemoteConfig) => this.known.get(r.name)?.setup !== setup(r);
+    const changedHere = (r: RemoteConfig) => known.get(r.name)?.setup !== setup(r);
     const out: RemoteConfig[] = [];
     for (const r of theirs) {
       const own = mine.find((x) => x.name === r.name);
-      const last = this.known.get(r.name);
+      const last = known.get(r.name);
       const synced = own && setup(own) === setup(r) && own.lastSync !== last?.lastSync;
-      if (own) out.push(synced || changedHere(own) ? own : r);
+      // Set up again (a device link): the stored one keeps its target, and what a write there
+      // still has to be checked against.
+      if (own && !last) out.push(describeRemote(own) === describeRemote(r) ? merged(r, own) : r);
+      else if (own) out.push(synced || changedHere(own) ? own : r);
       else if (!last) out.push(r);
     }
     for (const r of mine) if (!theirs.some((x) => x.name === r.name) && changedHere(r)) out.push(r);
@@ -250,10 +265,10 @@ export class App {
   ): Promise<boolean> {
     const vault = this.vault;
     if (!vault) return false;
-    const mine = this.remotes;
+    const { remotes: mine, known } = this;
     const run = exclusive(async () => {
       if (!(await this.mergeStored(vault))) return false;
-      const remotes = await this.mergeRemotes(vault, mine);
+      const remotes = await this.mergeRemotes(vault, mine, known);
       // Another tab may have added a file: its remote is useless without its handle.
       this.files = (await this.store.get<typeof this.files>('handles')) ?? this.files;
       await fn(vault, remotes);
@@ -281,7 +296,7 @@ export class App {
       const old = remotes.find((x) => x.name === r.name);
       if (old && describeRemote(old) !== describeRemote(r)) throw new SyncError('remote-taken');
       if (old) before.push(old);
-      return [...remotes.filter((x) => x !== old), r];
+      return [...remotes.filter((x) => x !== old), old ? merged(old, r) : r];
     });
     this.emit();
     if (!added) return [];

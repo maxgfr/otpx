@@ -336,13 +336,14 @@ fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             (kind, None)
         }
     };
-    let remote = Remote {
+    // Set up again, a remote goes on with what a write there still has to be checked against.
+    let remote = here.clone().unwrap_or_else(|| Remote {
         name: name.clone(),
         kind,
         last_sync: 0,
         seen_key: String::new(),
         unverified: None,
-    };
+    });
     let save_token = || match &token {
         Some(t) => ctx.secrets().set(&format!("remote:{name}"), t.as_bytes()),
         None => Ok(()),

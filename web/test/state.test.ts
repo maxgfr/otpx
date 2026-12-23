@@ -171,6 +171,30 @@ test('a remote that cannot be set up does not replace the one that works', async
   a.lock();
 });
 
+test('a gist set up again keeps what its last write has to be checked against', async () => {
+  const { store, a, b } = await twoTabs();
+  globalThis.fetch = (async () => {
+    throw new TypeError('offline');
+  }) as unknown as typeof fetch;
+  const gist = (token: string, id = 'g') =>
+    ({ kind: 'gist', name: 'gist', id, file: 'vault.otpx', token, lastSync: 0 }) as const;
+  a.remotes.push({ ...gist('t'), lastSync: 5, unverified: 'v1' });
+  await a.saveLocal();
+  // A device link received while the vault is closed, or in a tab that does not know the gist.
+  b.pending = [gist('new')];
+  if (b.vault) await b.opened(b.vault);
+  expect(await storedRemotes(store)).toMatchObject([{ token: 'new', unverified: 'v1', lastSync: 5 }]);
+  b.pending = [gist('t', 'another')];
+  if (b.vault) await b.opened(b.vault);
+  expect(await storedRemotes(store)).toMatchObject([{ id: 'g', unverified: 'v1' }]);
+  // From the page of remotes; the token was not seen to work.
+  await a.refresh();
+  expect((await a.addRemote(gist('newer')))[0]?.error).toBe('GitHub unreachable');
+  expect(await storedRemotes(store)).toMatchObject([{ id: 'g', token: 'new', unverified: 'v1' }]);
+  a.lock();
+  b.lock();
+});
+
 test('asking to write to an emptied file is not undone by what is stored', async () => {
   const { store, a, b } = await twoTabs();
   a.remotes.push({ ...github('one'), lastSync: 5 });

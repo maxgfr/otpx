@@ -1856,6 +1856,38 @@ fn a_gist_slow_to_list_a_write_is_read_again() {
 }
 
 #[test]
+fn a_gist_set_up_again_still_looks_at_what_its_last_write_replaced() {
+    // The same command again, then a device link that names the same gist.
+    for link in [false, true] {
+        let s = GistScene::new();
+        s.a.ok(&["--offline", "add", GH]);
+        s.set(|g| {
+            g.before_patch.push(s.mail.clone());
+            g.broken = 1;
+        });
+        assert_eq!(code(&s.setup("g", "tok", &[])), 8);
+        let again = if link {
+            let made = s.a.stdin(&["link", "--passphrase-stdin"], "a passphrase\n");
+            let link = String::from_utf8(made.stdout).unwrap();
+            s.cmd(&["receive", link.trim(), "--yes", "--passphrase-stdin"])
+                .write_stdin("a passphrase\n")
+                .output()
+                .unwrap()
+        } else {
+            s.setup("g", "tok", &[])
+        };
+        assert_eq!(
+            code(&again),
+            0,
+            "{}",
+            String::from_utf8_lossy(&again.stderr)
+        );
+        assert_eq!(s.remote(), ["Bank", "GitHub", "Mail"]);
+        assert_eq!(s.a.labels().len(), 3);
+    }
+}
+
+#[test]
 fn a_setup_the_remote_refuses_leaves_the_working_one() {
     let s = GistScene::new();
     let before = s.configured();
