@@ -320,7 +320,7 @@ pub fn attach(
                     format!("the remote file is not an otpx vault: {e}"),
                 )
             })?;
-            ctx.store.write(&file.to_json(), now_ms())?;
+            session::install(ctx, &file.to_json(), None)?;
             ctx.ui.say(&format!(
                 "Fetched your vault from {}. Unlock it with `otpx unlock`.",
                 remote.describe()
@@ -335,7 +335,7 @@ pub fn attach(
                 )
             })?;
             if file.id != lf.id {
-                ctx.store.write(&file.to_json(), now_ms())?;
+                session::install(ctx, &file.to_json(), Some(&lf.id))?;
                 session::forget(ctx)?;
                 ctx.ui.say("Replaced the local vault with the remote one (the old one is in `otpx backup ls`). Unlock with `otpx unlock`.");
                 return Ok(());

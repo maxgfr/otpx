@@ -78,14 +78,17 @@ fn show_recovery(ctx: &Ctx, code: &str) {
 
 /// Creates the vault.
 pub fn init(a: InitArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
-    if ctx.store.exists() && !a.force {
-        return Err(fail(
+    let exists = || {
+        fail(
             exit::USAGE,
             format!(
                 "a vault already exists in {} (use --force to replace it)",
                 ctx.store.dir.display()
             ),
-        ));
+        )
+    };
+    if ctx.store.exists() && !a.force {
+        return Err(exists());
     }
     let pw = new_password(a.password_stdin, "master password")?;
     if let Some(w) = strength_warning(&pw) {
@@ -99,11 +102,20 @@ pub fn init(a: InitArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         .data
         .identities
         .push(otpx_core::share::new_identity(now).map_err(core_failure)?);
-    let mut s = Session {
+    let json = vault.seal().map_err(core_failure)?.to_json();
+    {
+        // Again, now that nobody else can write: another otpx may have made or fetched a vault
+        // while the password was typed.
+        let _lock = ctx.store.lock()?;
+        if ctx.store.exists() && !a.force {
+            return Err(exists());
+        }
+        ctx.store.write(&json, now)?;
+    }
+    let s = Session {
         vault,
         how: "password",
     };
-    session::write_local(ctx, &mut s)?;
     ctx.update_config(|c| c.recovery_confirmed = false)?;
     let expires = session::remember(ctx, &s.vault, None)?;
     ctx.ui.emit(

@@ -61,18 +61,25 @@ impl Store {
         }
     }
 
-    /// Writes the vault file, first keeping the current one as a snapshot. Unchanged
-    /// content is not rewritten.
+    /// Writes the vault file, first keeping the current one as a snapshot, whatever it holds.
+    /// Unchanged content is not rewritten; what cannot be kept is not replaced.
     pub fn write(&self, json: &str, now_ms: u64) -> anyhow::Result<()> {
         let p = self.vault();
-        if let Ok(old) = std::fs::read_to_string(&p) {
-            if old == json {
-                return Ok(());
+        match std::fs::read(&p) {
+            Ok(old) if old == json.as_bytes() => return Ok(()),
+            Ok(old) => {
+                let b = self.backups();
+                paths::make_private_dir(&b)?;
+                // Two writes in one millisecond: the first snapshot stays.
+                let free = (now_ms..)
+                    .map(|t| b.join(format!("vault-{t}.otpx")))
+                    .find(|p| !p.exists())
+                    .context("no name left for a snapshot")?;
+                paths::write_private(&free, &old)?;
+                self.prune()?;
             }
-            let b = self.backups();
-            paths::make_private_dir(&b)?;
-            paths::write_private(&b.join(format!("vault-{now_ms}.otpx")), old.as_bytes())?;
-            self.prune()?;
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
         }
         paths::write_private(&p, json.as_bytes())
     }
@@ -135,5 +142,31 @@ mod tests {
             format!("v{}", KEEP + 4)
         );
         let _l = s.lock().unwrap();
+    }
+
+    #[test]
+    fn every_replaced_file_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store {
+            dir: dir.path().to_owned(),
+        };
+        // In the same millisecond.
+        for v in ["v0", "v1", "v2"] {
+            s.write(v, 7).unwrap();
+        }
+        let kept: Vec<_> = s
+            .snapshots()
+            .unwrap()
+            .into_iter()
+            .map(|(p, _)| std::fs::read(p).unwrap())
+            .collect();
+        assert_eq!(kept, [b"v1", b"v0"]);
+        // Not even text.
+        std::fs::write(s.vault(), [0xff, 0xfe]).unwrap();
+        s.write("v3", 100).unwrap();
+        assert_eq!(
+            std::fs::read(&s.snapshots().unwrap()[0].0).unwrap(),
+            [0xff, 0xfe]
+        );
     }
 }

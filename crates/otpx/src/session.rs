@@ -541,6 +541,30 @@ pub fn take_hotp(ctx: &Ctx, s: &mut Session, id: &str) -> anyhow::Result<String>
     Ok(code)
 }
 
+/// Puts a vault file in place of what is there, if that is still the vault `expected` (`None`: no
+/// vault). What is there is checked under the lock the file is written with, so a vault made or
+/// fetched by another otpx meanwhile is never replaced.
+pub fn install(ctx: &Ctx, json: &str, expected: Option<&str>) -> anyhow::Result<()> {
+    let _lock = ctx.store.lock()?;
+    let found = ctx.store.read()?.map(|(f, _)| f.id);
+    if found.as_deref() != expected {
+        return Err(fail(
+            exit::CONFLICT,
+            match found {
+                Some(_) => format!(
+                    "another otpx put a vault in {} meanwhile: nothing was changed; run the command again",
+                    ctx.store.dir.display()
+                ),
+                None => format!(
+                    "the vault in {} is gone: nothing was changed; run the command again",
+                    ctx.store.dir.display()
+                ),
+            },
+        ));
+    }
+    ctx.store.write(json, now_ms())
+}
+
 /// Saves the vault locally only.
 pub fn write_local(ctx: &Ctx, s: &mut Session) -> anyhow::Result<()> {
     let _lock = ctx.store.lock()?;
@@ -558,10 +582,17 @@ fn write_locked(ctx: &Ctx, s: &mut Session) -> anyhow::Result<()> {
 /// Merges what another otpx wrote since `s` was opened (under the store's lock). Returns
 /// whether `s` differs from the file.
 fn merge_disk(ctx: &Ctx, s: &mut Session) -> anyhow::Result<bool> {
-    if let Some((disk, _)) = ctx.store.read()?
-        && disk.id == s.vault.id
-    {
+    if let Some((disk, _)) = ctx.store.read()? {
         use otpx_core::vault::Trust;
+        if disk.id != s.vault.id {
+            return Err(fail(
+                exit::CONFLICT,
+                format!(
+                    "{} holds another vault now: nothing was written over it",
+                    ctx.store.vault().display()
+                ),
+            ));
+        }
         match disk.trust(&s.vault) {
             Trust::Same => {
                 if let Ok(other) = disk.unlock_dek(s.vault.dek()) {

@@ -1212,6 +1212,102 @@ fn an_export_that_would_be_empty_is_not_written() {
     assert!(!p.exists());
 }
 
+/// Starts `otpx init --password-stdin` and leaves it waiting for the password.
+fn waiting_init(d: &Device, force: bool) -> std::process::Child {
+    let mut args = vec!["init", "--password-stdin"];
+    if force {
+        args.push("--force");
+    }
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_otpx"))
+        .env_clear()
+        .env("HOME", &d.dir)
+        .env("OTPX_CONFIG_DIR", d.dir.join("cfg"))
+        .env("OTPX_DATA_DIR", d.dir.join("data"))
+        .env("OTPX_KEYCHAIN", "0")
+        .env("OTPX_NO_INPUT", "1")
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    child
+}
+
+fn finish(mut child: std::process::Child, input: &str) -> Output {
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn a_vault_made_while_init_waits_is_not_replaced() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    let first = waiting_init(&d, false);
+    d.init();
+    d.ok(&["add", GH]);
+    let out = finish(first, "another long password\n");
+    assert_eq!(code(&out), 2, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already exists"));
+    assert_eq!(d.labels(), vec!["GitHub (me)"]);
+    // --force still replaces what is there, and keeps it.
+    let forced = waiting_init(&d, true);
+    d.ok(&["add", AWS]);
+    assert_eq!(code(&finish(forced, "another long password\n")), 0);
+    assert!(d.labels().is_empty());
+    let old = d.json(&["backup", "ls"])[0]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let out = d.stdin(
+        &["--json", "import", &old, "--password-stdin"],
+        &format!("{PW}\n"),
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"added\":2"));
+}
+
+#[test]
+fn a_change_never_lands_on_another_vault() {
+    use std::io::Write;
+    let t = tempfile::tempdir().unwrap();
+    let (d, other) = (Device::new(t.path(), "a"), Device::new(t.path(), "b"));
+    d.init();
+    d.ok(&["add", GH]);
+    other.init();
+    other.ok(&["add", AWS]);
+    let mut passwd = std::process::Command::new(env!("CARGO_BIN_EXE_otpx"))
+        .env_clear()
+        .env("HOME", &d.dir)
+        .env("OTPX_CONFIG_DIR", d.dir.join("cfg"))
+        .env("OTPX_DATA_DIR", d.dir.join("data"))
+        .env("OTPX_KEYCHAIN", "0")
+        .env("OTPX_NO_INPUT", "1")
+        .args(["passwd", "--password-stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // Another vault takes its place meanwhile (`sync setup --replace-local`, `init --force`).
+    let theirs = std::fs::read(other.dir.join("data/vault.otpx")).unwrap();
+    std::fs::write(d.dir.join("data/vault.otpx"), &theirs).unwrap();
+    let mut input = passwd.stdin.take().unwrap();
+    input.write_all(b"another long password\n").unwrap();
+    drop(input);
+    assert_eq!(passwd.wait().unwrap().code(), Some(7));
+    assert_eq!(
+        std::fs::read(d.dir.join("data/vault.otpx")).unwrap(),
+        theirs
+    );
+}
+
 #[test]
 fn input_no_format_reads_is_refused() {
     let t = tempfile::tempdir().unwrap();

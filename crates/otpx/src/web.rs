@@ -301,7 +301,11 @@ fn api_vault(ctx: &Ctx, req: &mut tiny_http::Request) -> Response<std::io::Curso
             let Ok(_lock) = ctx.store.lock() else {
                 return json(500, serde_json::json!({ "error": "cannot lock the vault" }));
             };
-            let disk = ctx.store.read().ok().flatten();
+            // A vault that cannot be read is not "no vault": it may be replaced by nothing.
+            let disk = match ctx.store.read() {
+                Ok(d) => d,
+                Err(e) => return json(500, serde_json::json!({ "error": e.to_string() })),
+            };
             if let Some((f, _)) = &disk
                 && f.id != incoming.id
             {
