@@ -16,6 +16,10 @@ interface Slot {
   created: number;
 }
 
+function failure(err: unknown): string {
+  return message(err) === 'vault-changed' ? t('settings.changed') : message(err);
+}
+
 export async function settings(main: HTMLElement, rerender: () => void): Promise<void> {
   const v = app.vault;
   if (!v) return;
@@ -65,13 +69,11 @@ export async function settings(main: HTMLElement, rerender: () => void): Promise
       onsubmit: (async (e: Event) => {
         e.preventDefault();
         try {
-          await app.syncBeforeRotation();
-          v.setPassword(pw.value, Date.now(), app.device.id);
-          await app.save();
+          await app.rotate((vault) => vault.setPassword(pw.value, Date.now(), app.device.id));
           pw.value = '';
           mount(pwStatus, notice(t('settings.password.done')));
         } catch (err) {
-          mount(pwStatus, notice(message(err), 'error'));
+          mount(pwStatus, notice(failure(err), 'error'));
         }
       }) as EventListener,
     },
@@ -95,16 +97,14 @@ export async function settings(main: HTMLElement, rerender: () => void): Promise
       { class: 'actions' },
       button(t('settings.recovery.make'), async () => {
         try {
-          await app.syncBeforeRotation();
-          const code = v.resetRecovery(Date.now(), app.device.id);
-          await app.save();
+          const code = await app.rotate((vault) => vault.resetRecovery(Date.now(), app.device.id));
           mount(
             rcOut,
             h('div', { class: 'tag-plate recovery' }, h('p', { class: 'recovery-code' }, code)),
             notice(t('recovery.lead'), 'warn'),
           );
         } catch (err) {
-          toast(message(err), 'error');
+          toast(failure(err), 'error');
         }
       }),
     ),
@@ -130,9 +130,11 @@ export async function settings(main: HTMLElement, rerender: () => void): Promise
             button(
               t('remove'),
               async () => {
-                await app.syncBeforeRotation();
-                v.removeSlot(sl.id, Date.now(), app.device.id);
-                await app.save();
+                try {
+                  await app.rotate((vault) => vault.removeSlot(sl.id, Date.now(), app.device.id));
+                } catch (err) {
+                  toast(failure(err), 'error');
+                }
                 rerender();
               },
               { kind: 'quiet' },
@@ -245,9 +247,13 @@ export async function settings(main: HTMLElement, rerender: () => void): Promise
               button(
                 t('settings.pin.remove'),
                 async () => {
-                  await app.syncBeforeRotation();
-                  await pin.disable(app.store, v, app.device.id);
-                  await app.save();
+                  const slot = pin.slotName(app.device.id);
+                  try {
+                    await pin.disable(app.store);
+                    await app.rotate((vault) => vault.removeDevice(slot, Date.now(), app.device.id));
+                  } catch (err) {
+                    toast(failure(err), 'error');
+                  }
                   rerender();
                 },
                 { kind: 'quiet' },

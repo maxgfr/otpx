@@ -268,6 +268,8 @@ const en = {
   'settings.clipboard': 'Clear the clipboard after',
   'settings.password': 'Change the master password',
   'settings.password.new': 'New master password',
+  'settings.changed':
+    'The vault changed in another tab or on another device. Nothing was changed here: try again.',
   'settings.password.done': 'Master password changed. Other devices take it at their next sync.',
   'settings.recovery': 'New recovery code',
   'settings.recovery.lead': 'The current code stops working.',
@@ -593,6 +595,8 @@ const de: Record<Key, string> = {
   'settings.clipboard': 'Zwischenablage leeren nach',
   'settings.password': 'Master-Passwort ändern',
   'settings.password.new': 'Neues Master-Passwort',
+  'settings.changed':
+    'Der Tresor wurde in einem anderen Tab oder auf einem anderen Gerät geändert. Hier wurde nichts geändert: Versuchen Sie es erneut.',
   'settings.password.done':
     'Master-Passwort geändert. Andere Geräte übernehmen es bei ihrer nächsten Synchronisierung.',
   'settings.recovery': 'Neuer Wiederherstellungscode',

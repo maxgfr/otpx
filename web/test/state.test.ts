@@ -107,6 +107,37 @@ test('a password changed in one tab is not reverted by the other', async () => {
   expect(await stored(store, 'new')).toEqual(['AWS', 'GitHub']);
 });
 
+test('an account saved in one tab while another changes the password is kept', async () => {
+  const { store, a, b } = await twoTabs();
+  await add(a, GH);
+  // The other tab saves between what this one reads and what it writes.
+  await Promise.all([a.rotate((v) => v.setPassword('new', Date.now(), a.device.id)), add(b, AWS)]);
+  if (b.rekey) await b.adoptRekeyed(core.Vault.unlockPassword(b.rekey.remote, 'new'));
+  expect(await stored(store, 'new')).toEqual(['AWS', 'GitHub']);
+  // A change that could not be stored is not said to be made.
+  const c = await tab(store, 'new');
+  await a.rotate((v) => v.setPassword('newer', Date.now(), a.device.id));
+  await expect(c.rotate((v) => v.resetRecovery(Date.now(), c.device.id))).rejects.toThrow('vault-changed');
+  expect(await stored(store, 'newer')).toEqual(['AWS', 'GitHub']);
+});
+
+test('an account saved in one tab before another takes the new key is kept', async () => {
+  const { store, a, b } = await twoTabs();
+  offline();
+  await add(a, GH);
+  await b.refresh();
+  // Another device changed the password; this tab got its copy from a remote.
+  const device = core.Vault.unlockPassword(b.file ?? '', 'pw');
+  device.setPassword('new', Date.now(), 'other');
+  b.rekey = { name: 'github', remote: device.seal(), concurrent: false };
+  a.remotes.push(github('one'));
+  a.vault?.addText(AWS, Date.now(), a.device.id);
+  await a.save(false);
+  await b.adoptRekeyed(core.Vault.unlockPassword(b.rekey.remote, 'new'));
+  expect(await stored(store, 'new')).toEqual(['AWS', 'GitHub']);
+  expect((await tab(store, 'new')).remotes.map((r) => r.name)).toEqual(['one']);
+});
+
 test('a vault erased or replaced in one tab is not written back by the other', async () => {
   const { store, a, b } = await twoTabs();
   await a.forget();
@@ -130,6 +161,12 @@ const realFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = realFetch;
 });
+
+function offline(): void {
+  globalThis.fetch = (async () => {
+    throw new TypeError('offline');
+  }) as unknown as typeof fetch;
+}
 
 /** GitHub holding `content` in every file; only the token `works` can write there. */
 function githubWith(content: string, works: string) {
@@ -204,9 +241,7 @@ test('a remote that cannot be set up does not replace the one that works', async
 
 test('a gist set up again keeps what its last write has to be checked against', async () => {
   const { store, a, b } = await twoTabs();
-  globalThis.fetch = (async () => {
-    throw new TypeError('offline');
-  }) as unknown as typeof fetch;
+  offline();
   const gist = (token: string, id = 'g') =>
     ({ kind: 'gist', name: 'gist', id, file: 'vault.otpx', token, lastSync: 0 }) as const;
   a.remotes.push({ ...gist('t'), lastSync: 5, unverified: 'v1' });

@@ -54,9 +54,9 @@ export async function enable(
   await store.set('pin', { vault: vault.id(), slot, iv, kct, key, failures: 0 } satisfies Stored);
 }
 
-export async function disable(store: Backing, vault: Vault | null, deviceId: string): Promise<void> {
+/** Forgets the PIN of this browser. Its slot goes with `removeDevice`, which rotates the key. */
+export async function disable(store: Backing): Promise<void> {
   await store.del('pin');
-  vault?.removeDevice(slotName(deviceId), Date.now(), deviceId);
 }
 
 export async function isSet(store: Backing, file: string): Promise<boolean> {

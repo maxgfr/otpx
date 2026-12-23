@@ -202,14 +202,27 @@ export class App {
 
   /** Takes what another tab stored since this one last read or wrote (call it under
    *  `exclusive`). False when `vault` must not be written: it was erased or replaced in another
-   *  tab, or re-keyed there (the current password is asked then). */
-  private async mergeStored(vault: Vault): Promise<boolean> {
+   *  tab, or re-keyed there (the current password is asked then). `newer`: the re-keyed copy
+   *  that password opened, whose key `vault` takes. */
+  private async mergeStored(vault: Vault, newer?: Vault): Promise<boolean> {
     const stored = (await this.store.get<string>('vault')) ?? null;
-    if (stored === this.file) return true;
+    if (stored === this.file && !newer) return true;
     if (!stored || core.vaultId(stored) !== vault.id()) {
       this.file = stored;
       if (this.vault === vault) this.lock();
       return false;
+    }
+    if (newer) {
+      // Under the old key or the new one, what is stored now is read before the key changes:
+      // after that, a copy under a retired key is ignored.
+      for (const v of [vault, newer]) {
+        try {
+          v.absorb(stored, Date.now());
+        } catch (e) {
+          if (!/^(key-changed|untrusted-key)/.test(message(e))) throw e;
+        }
+      }
+      vault.absorbRotated(newer, Date.now(), this.device.id);
     }
     try {
       vault.absorb(stored, Date.now());
@@ -264,16 +277,20 @@ export class App {
     this.known = new Map(remotes.map((r) => [r.name, { setup: setup(r), lastSync: r.lastSync }]));
   }
 
-  /** Runs `fn` on the open vault, up to date with the other tabs. False when it did not run. */
+  /** Runs `fn` on the open vault, up to date with the other tabs (and with the key of `newer`,
+   *  see `mergeStored`). False when it did not run. */
   private async withStored(
     fn: (vault: Vault, remotes: RemoteConfig[]) => Promise<void> | void,
+    newer?: Vault,
   ): Promise<boolean> {
     const vault = this.vault;
     if (!vault) return false;
     const { remotes: mine, known } = this;
     const run = exclusive(async () => {
-      if (!(await this.mergeStored(vault))) return false;
-      const remotes = await this.mergeRemotes(vault, mine, known);
+      // The stored remotes may be sealed with the key that goes.
+      const now = newer ? await this.mergeRemotes(vault, mine, known) : mine;
+      if (!(await this.mergeStored(vault, newer))) return false;
+      const remotes = await this.mergeRemotes(vault, now, known);
       // Another tab may have added a file: its remote is useless without its handle.
       this.files = (await this.store.get<typeof this.files>('handles')) ?? this.files;
       await fn(vault, remotes);
@@ -373,14 +390,14 @@ export class App {
   /** Seals and stores the vault (and the device-local data, whose key follows the vault key),
    *  merged with what another tab stored; syncs a moment later when remotes exist. `change` is
    *  made on the merged vault. False when nothing was stored (see `mergeStored`). */
-  async save(sync = true, change?: (vault: Vault) => void): Promise<boolean> {
+  async save(sync = true, change?: (vault: Vault) => void, newer?: Vault): Promise<boolean> {
     const done = await this.withStored(async (vault, remotes) => {
       change?.(vault);
       const sealed = vault.seal();
       this.file = sealed;
       await this.store.set('vault', sealed);
       await this.writeRemotes(vault, remotes);
-    });
+    }, newer);
     if (done && sync && this.vault && this.allRemotes().length) {
       if (this.syncTimer) clearTimeout(this.syncTimer);
       this.syncTimer = setTimeout(() => void this.syncAll(), 800);
@@ -521,23 +538,35 @@ export class App {
     return this.syncAll();
   }
 
-  /** Before changing the key here: take what other devices pushed (their copies under the old
-   *  key would otherwise wait until they sync again), and what other tabs stored. */
-  async syncBeforeRotation(): Promise<void> {
+  /** Changes who can open the vault, which rotates its key: a copy under the old key is not read
+   *  again. What other devices pushed is taken first (it would otherwise wait until they sync
+   *  again). What other tabs stored is merged, `change` made and the result stored in one step,
+   *  so nothing they save in between is lost. Throws `vault-changed` when it was not done. */
+  async rotate<T>(change: (vault: Vault) => T): Promise<T> {
     await this.refresh();
     if (this.vault && this.allRemotes().length) await this.syncAll();
+    const out: T[] = [];
+    const done = await this.save(true, (vault) => {
+      out.push(change(vault));
+    });
+    if (!done) throw new Error('vault-changed');
+    return out[0] as T;
   }
 
-  /** The vault was re-keyed elsewhere: `newer` (the remote, unlocked with the current password)
-   *  takes this browser's changes and becomes the vault. */
+  /** The vault was re-keyed elsewhere: this browser's copy takes the key of `newer` (the remote,
+   *  unlocked with the current password), and keeps its own entries and slots. */
   async adoptRekeyed(newer: Vault): Promise<void> {
-    const vault = this.vault;
-    if (!vault) return;
-    // This browser's copy takes the other device's key (and keeps its own entries and slots).
-    vault.absorbRotated(newer, Date.now(), this.device.id);
-    newer.free();
+    if (!this.vault) return;
+    const asked = this.rekey;
     this.rekey = null;
-    await this.save(false);
+    try {
+      await this.save(false, undefined, newer);
+    } catch (e) {
+      this.rekey = asked;
+      throw e;
+    } finally {
+      newer.free();
+    }
     this.touch();
     this.emit();
     void this.syncAll();
