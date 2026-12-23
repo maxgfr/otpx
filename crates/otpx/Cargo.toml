@@ -32,7 +32,8 @@ serde_json = "1"
 zeroize = "1.9"
 rpassword = "7.5"
 arboard = { version = "3.7", default-features = false }
-ureq = { version = "3.5", default-features = false, features = ["rustls", "json"] }
+# Held below 3.6: from there TLS is aws-lc (a C build) or a ring provider that rustls deprecates.
+ureq = { version = "~3.5.2", default-features = false, features = ["rustls", "json"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 crossterm = "0.29"
 rust-embed = { version = "8.13", features = ["include-exclude"] }
