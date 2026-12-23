@@ -49,7 +49,9 @@ and the process exits with that code. `otpx <command> --help` is the reference.
   Confirm the exact account first, then pass `--yes`. It is undoable with
   `otpx backup restore 1 --only <id>`.
 - **HOTP codes are single-use.** `otpx code` on an HOTP account advances its
-  counter; do not call it twice to "check".
+  counter; do not call it twice to "check". It asks the remotes first; a `warning`
+  that one did not say means another device may have used the code: if the site
+  refuses it, ask for the next one.
 
 ## Recipes
 

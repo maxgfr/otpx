@@ -512,11 +512,16 @@ pub fn auto_sync(ctx: &Ctx, s: &mut Session) {
     if ctx.may_auto_sync() && !ctx.config().remotes.is_empty() {
         match crate::sync::sync_all(ctx, s, None) {
             Ok(_) => {}
-            Err(e) => ctx.ui.warn(&format!(
-                "saved locally; sync failed: {e:#} (run `otpx sync` later)"
-            )),
+            Err(e) => warn_unsent(ctx, &e),
         }
     }
+}
+
+/// Says that a change is here only.
+pub fn warn_unsent(ctx: &Ctx, e: &anyhow::Error) {
+    ctx.ui.warn(&format!(
+        "saved locally; sync failed: {e:#} (run `otpx sync` later)"
+    ));
 }
 
 /// Changes the accounts and saves them locally, in one step for every otpx process: `change` sees
@@ -568,8 +573,64 @@ pub fn still_there<'a>(data: &'a VaultData, id: &str) -> anyhow::Result<&'a Entr
         .ok_or_else(|| fail(exit::NOT_FOUND, "this account was deleted meanwhile"))
 }
 
+/// What the remotes said before an HOTP code is given (see [`ask_remotes`]).
+#[derive(Default)]
+pub struct Asked {
+    /// The remotes whose counters are here now.
+    reached: Vec<String>,
+    /// The others, and why.
+    missed: Vec<(String, anyhow::Error)>,
+}
+
+/// Before an HOTP code is given: takes the counters other devices left on the remotes, so a code
+/// used there is not given again here. It never waits long, and a remote that does not answer
+/// does not hold the code back: [`Asked::warning`] tells.
+pub fn ask_remotes(ctx: &Ctx, s: &mut Session) -> anyhow::Result<Asked> {
+    let mut asked = Asked::default();
+    if ctx.may_auto_sync() && !ctx.config().remotes.is_empty() {
+        for (name, done) in crate::sync::pull(ctx, s) {
+            match done {
+                Ok(()) => asked.reached.push(name),
+                Err(e) => asked.missed.push((name, e)),
+            }
+        }
+        // Like after a sync: what came, a new key above all, does not stay in memory only.
+        write_local(ctx, s)?;
+    }
+    Ok(asked)
+}
+
+impl Asked {
+    /// What to say when a remote was not asked.
+    pub fn warning(&self) -> Option<String> {
+        if self.missed.is_empty() {
+            return None;
+        }
+        let why: Vec<String> = self
+            .missed
+            .iter()
+            .map(|(name, e)| format!("{name}: {e:#}"))
+            .collect();
+        Some(format!(
+            "another device may have used this code already, a remote did not say ({}): if it is refused, ask for the next one, and run `otpx sync` later",
+            why.join("; ")
+        ))
+    }
+
+    /// Sends the new counter to the remotes that answered.
+    pub fn send(&self, ctx: &Ctx, s: &mut Session) -> anyhow::Result<()> {
+        let mut done = Ok(());
+        for name in &self.reached {
+            if let Err(e) = crate::sync::sync_all(ctx, s, Some(name)) {
+                done = Err(e);
+            }
+        }
+        done
+    }
+}
+
 /// The current code of an HOTP account, its counter moved on. One step for every otpx
-/// process: two of them never give the same code.
+/// process: two of them never give the same code. [`ask_remotes`] first.
 pub fn take_hotp(ctx: &Ctx, s: &mut Session, id: &str) -> anyhow::Result<String> {
     change_local(ctx, s, |data, _| {
         still_there(data, id)?;

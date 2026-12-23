@@ -315,7 +315,9 @@ export function fileHandle(handle: FileSystemFileHandle, held = false): Backend 
 
 export type Outcome = 'up' | 'pushed' | 'pulled' | 'merged';
 
-function absorbRemote(
+/** Merges a remote copy into `vault`: `changed` when it brought something, `differs` when the
+ *  remote needs the merged result. */
+export function absorbRemote(
   vault: Vault,
   content: string,
   now: () => number,

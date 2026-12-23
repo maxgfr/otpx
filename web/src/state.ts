@@ -3,6 +3,7 @@
 import { ensureWriteAccess } from './filepick';
 import { type Backing, idb } from './store';
 import {
+  absorbRemote,
   alone,
   type Backend,
   backendOf,
@@ -35,6 +36,10 @@ export interface Settings {
   auto_lock_secs: number;
   clipboard_clear_secs: number;
 }
+
+/** How long an HOTP code waits for the remotes, in ms. A browser only lets a page copy a few
+ *  seconds after the tap. */
+const CODE_WAIT = 3000;
 
 type Listener = () => void;
 
@@ -384,9 +389,33 @@ export class App {
     return done;
   }
 
-  /** The current code of an HOTP account, its counter moved on: two tabs never give the same.
-   *  Null when the vault cannot be written now (see `mergeStored`). */
-  async useHotp(id: string): Promise<string | null> {
+  /** Merges what every remote has now into `vault`, without writing there: all are asked at once.
+   *  Returns the names of those that did not answer within `CODE_WAIT`. */
+  private async pull(vault: Vault): Promise<string[]> {
+    if (!this.allRemotes().length) return [];
+    const late = new Promise<undefined>((done) => setTimeout(done, CODE_WAIT));
+    const missed: string[] = [];
+    await Promise.all(
+      this.allRemotes().map(async (r) => {
+        try {
+          const got = await Promise.race([backendOf(r, this.files)?.fetch(), late]);
+          if (got === undefined) missed.push(r.name);
+          else if (got && this.vault === vault) absorbRemote(vault, got.content, Date.now);
+        } catch {
+          missed.push(r.name);
+        }
+      }),
+    );
+    return missed;
+  }
+
+  /** The current code of an HOTP account, its counter moved on: two tabs never give the same, nor
+   *  two devices when their remote answers. `missed` gets the names of the remotes that did not:
+   *  another device may have used that code. Null when the vault cannot be written now (see
+   *  `mergeStored`). */
+  async useHotp(id: string, missed?: (remotes: string[]) => void): Promise<string | null> {
+    const names = this.vault ? await this.pull(this.vault) : [];
+    if (names.length) missed?.(names);
     let code: string | null = null;
     await this.save(true, (vault) => {
       code = vault.useHotp(id);

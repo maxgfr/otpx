@@ -9,7 +9,8 @@
 pub mod folder;
 pub mod github;
 
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use otpx_core::vault::VaultFile;
 use serde_json::json;
@@ -102,17 +103,21 @@ pub fn token(ctx: &Ctx, remote: &Remote) -> anyhow::Result<String> {
     ))
 }
 
-/// The backend of a remote.
-pub fn backend(ctx: &Ctx, remote: &Remote) -> anyhow::Result<Box<dyn Backend>> {
+/// The token to use a remote with (empty for a folder, which must not be this device's own).
+fn access(ctx: &Ctx, remote: &Remote) -> anyhow::Result<String> {
     if let RemoteKind::Folder { path } = &remote.kind {
         ctx.check_folder(path)?;
     }
-    let token = if remote.needs_token() {
-        token(ctx, remote)?
+    if remote.needs_token() {
+        token(ctx, remote)
     } else {
-        String::new()
-    };
-    Ok(backend_with(remote, token))
+        Ok(String::new())
+    }
+}
+
+/// The backend of a remote.
+pub fn backend(ctx: &Ctx, remote: &Remote) -> anyhow::Result<Box<dyn Backend>> {
+    Ok(backend_with(remote, access(ctx, remote)?))
 }
 
 /// The backend of a remote with a given token (a device link's, before it is stored).
@@ -367,6 +372,47 @@ pub fn sync_one(
             "the remote kept changing during the sync; try again"
         },
     ))
+}
+
+/// How long an HOTP code waits for the remotes.
+const CODE_WAIT: Duration = Duration::from_secs(3);
+
+/// Merges what every remote has now into `s`, without writing anything: all are asked at once, and one that did not answer after [`CODE_WAIT`] is left out. Says what became of each.
+pub fn pull(ctx: &Ctx, s: &mut Session) -> Vec<(String, anyhow::Result<()>)> {
+    let remotes = ctx.config().remotes;
+    let end = Instant::now() + CODE_WAIT;
+    let (send, answers) = mpsc::channel();
+    let mut asked: Vec<anyhow::Result<()>> = Vec::new();
+    for (i, r) in remotes.iter().enumerate() {
+        asked.push(access(ctx, r).map(|token| {
+            let (send, r) = (send.clone(), r.clone());
+            // Left behind when it is too late: a folder on a lost network drive has no timeout.
+            std::thread::spawn(move || send.send((i, backend_with(&r, token).fetch())));
+        }));
+    }
+    drop(send);
+    let mut found: Vec<_> = remotes.iter().map(|_| None).collect();
+    while let Ok((i, answer)) = answers.recv_timeout(end.saturating_duration_since(Instant::now()))
+    {
+        found[i] = Some(answer);
+    }
+    let mut merge = |r: &Remote, answer: Option<anyhow::Result<Option<(String, Version)>>>| {
+        let Some(answer) = answer else {
+            let waited = CODE_WAIT.as_secs();
+            return Err(fail(exit::NETWORK, format!("no answer in {waited} s")));
+        };
+        if let Some((content, _)) = answer? {
+            let file = parse_remote(&content, s)?;
+            merge_remote(ctx, s, &file, &r.seen_key)?;
+        }
+        Ok(())
+    };
+    remotes
+        .iter()
+        .zip(asked)
+        .zip(found)
+        .map(|((r, asked), answer)| (r.name.clone(), asked.and_then(|()| merge(r, answer))))
+        .collect()
 }
 
 /// Syncs with every remote (or the one named), saving locally after.

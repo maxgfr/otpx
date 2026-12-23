@@ -358,14 +358,20 @@ pub fn code(a: CodeArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     let mut s = session::open(ctx)?;
     let e = resolve(&s.vault.data, &a.query)?.clone();
     if e.kind == Kind::Hotp {
-        // An HOTP code is used once: show the current counter's code, then move on.
+        // An HOTP code is used once, on any device: show the current counter's code, then move on.
+        let asked = session::ask_remotes(ctx, &mut s)?;
         let c = if a.next {
-            e.code_at(0).code
+            session::still_there(&s.vault.data, &e.id)?.code_at(0).code
         } else {
             let c = session::take_hotp(ctx, &mut s, &e.id)?;
-            session::auto_sync(ctx, &mut s);
+            if let Err(e) = asked.send(ctx, &mut s) {
+                session::warn_unsent(ctx, &e);
+            }
             c
         };
+        if let Some(w) = asked.warning() {
+            ctx.ui.warn(&w);
+        }
         let clear = u64::from(s.vault.data.settings.clipboard_clear_secs);
         return output_code(ctx, &e, &c, 0, a.copy.then_some(clear), None);
     }

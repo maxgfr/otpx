@@ -31,7 +31,9 @@ Agent skill: `npx skills add maxgfr/otpx   # add -a <agent> to target one agent 
 - **Nothing is lost**: sync to a private GitHub repository (git keeps every version), a secret
   gist or any folder (iCloud Drive, Dropbox, Syncthing), several at once. Changes merge account
   by account, so two devices editing offline both keep their changes; HOTP counters never go
-  back, even for an account deleted, imported or restored. Every local write keeps a snapshot (`otpx backup ls`, `otpx backup restore`).
+  back, even for an account deleted, imported or restored. An HOTP code first asks the remotes,
+  for 3 seconds at most, which ones were used elsewhere; two devices that are offline, or ask at
+  the same moment, can still give the same one. Every local write keeps a snapshot (`otpx backup ls`, `otpx backup restore`).
 - **Unlock your way**: master password, recovery code, Touch ID on macOS, a PIN per device,
   passkeys (Touch ID / Face ID) in the web app, and a session kept in the OS keychain for 15
   minutes, until `otpx lock`, or never (`otpx config unlock-mode`).

@@ -1480,6 +1480,49 @@ fn adding_an_hotp_account_does_not_show_a_code_that_comes_again() {
 }
 
 #[test]
+fn two_devices_with_a_remote_do_not_give_the_same_hotp_code() {
+    let t = tempfile::tempdir().unwrap();
+    let cloud = t.path().join("cloud");
+    let (a, b) = (Device::new(t.path(), "a"), Device::new(t.path(), "b"));
+    a.init();
+    a.ok(&["add", HOTP]);
+    for d in [&a, &b] {
+        d.ok(&["sync", "setup", "folder", cloud.to_str().unwrap()]);
+    }
+    b.stdin(&["unlock", "--password-stdin"], &format!("{PW}\n"));
+    assert_eq!(a.ok(&["code", "bank"]).trim(), "755224");
+    assert_eq!(b.ok(&["code", "bank", "--next"]).trim(), "287082");
+    assert_eq!(b.ok(&["code", "bank"]).trim(), "287082");
+    assert_eq!(a.ok(&["code", "bank"]).trim(), "359152");
+}
+
+#[test]
+fn an_hotp_code_does_not_wait_long_for_a_remote() {
+    let s = GistScene::new();
+    // It takes the connection and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}", silent.local_addr().unwrap());
+    let take = |args: &[&str]| {
+        s.a.cmd()
+            .env("OTPX_GITHUB_API", &api)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let start = std::time::Instant::now();
+    let out = take(&["code", "bank"]);
+    let waited = start.elapsed();
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(waited < std::time::Duration::from_secs(20), "{waited:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "755224");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("another device may have used"));
+    // Asked not to use the network, it says nothing.
+    let out = take(&["--offline", "code", "bank"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "287082");
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("another device"));
+}
+
+#[test]
 fn an_import_ahead_of_the_vault_moves_the_counter_on() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");

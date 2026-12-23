@@ -147,6 +147,37 @@ function githubWith(content: string, works: string) {
   return gh;
 }
 
+test('two browsers with a remote never use the same HOTP code', async () => {
+  const { a } = await twoTabs();
+  a.vault?.addText(BANK, Date.now(), a.device.id);
+  await a.save(false);
+  const gh = githubWith(a.file ?? '', 't');
+  const store = memory();
+  await store.set('vault', gh.content);
+  const b = await tab(store);
+  for (const app of [a, b]) {
+    app.remotes.push(github('github'));
+    await app.saveLocal();
+  }
+  const id = (JSON.parse(a.vault?.entries() ?? '[]') as { id: string }[])[0]?.id ?? '';
+  let missed: string[] = [];
+  const take = async (app: App) => {
+    missed = [];
+    const code = await app.useHotp(id, (names) => {
+      missed = names;
+    });
+    return [code, ...missed];
+  };
+  expect(await take(a)).toEqual(['755224']);
+  await a.syncAll();
+  expect(await take(b)).toEqual(['287082']);
+  // Without an answer the code comes all the same, a moment later, and it says so.
+  globalThis.fetch = (() => new Promise(() => {})) as unknown as typeof fetch;
+  expect(await take(b)).toEqual(['359152', 'github']);
+  a.lock();
+  b.lock();
+}, 10_000);
+
 test('a remote that cannot be set up does not replace the one that works', async () => {
   const { store, a } = await twoTabs();
   const gh = githubWith(a.file ?? '', 'good');

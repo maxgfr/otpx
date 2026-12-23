@@ -72,6 +72,9 @@ const en = {
   'copied.clears': 'Copied. Cleared from the clipboard in {s} s.',
   'copied.cleared': 'Clipboard cleared.',
   'copy.failed': 'Copy blocked by the browser. Select the code instead.',
+  'copy.failed.code': 'Copy blocked by the browser. The code is {code}.',
+  'hotp.missed':
+    'No answer from {list}: another device may have used this code. If it is refused, take the next one.',
   'account.copy': 'Copy',
   'account.qr': 'QR code',
   'account.qr.lead': 'Scan it with any authenticator app. It holds the secret.',
@@ -386,6 +389,9 @@ const de: Record<Key, string> = {
   'copied.clears': 'Kopiert. Wird in {s} s aus der Zwischenablage gelöscht.',
   'copied.cleared': 'Zwischenablage gelöscht.',
   'copy.failed': 'Kopieren vom Browser blockiert. Markieren Sie den Code stattdessen.',
+  'copy.failed.code': 'Kopieren vom Browser blockiert. Der Code ist {code}.',
+  'hotp.missed':
+    'Keine Antwort von {list}: Ein anderes Gerät hat diesen Code vielleicht schon verwendet. Wird er abgelehnt, nehmen Sie den nächsten.',
   'account.copy': 'Kopieren',
   'account.qr': 'QR-Code',
   'account.qr.lead': 'Mit jeder Authenticator-App scannen. Er enthält das Geheimnis.',

@@ -255,10 +255,21 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
             KeyCode::Char('n') => app.show_next = !app.show_next,
             KeyCode::Enter | KeyCode::Char('c') | KeyCode::Char('y') => {
                 if let Some(e) = app.selected() {
+                    let mut warning = String::new();
                     let code = if e.kind == Kind::Hotp {
-                        match session::take_hotp(ctx, &mut app.session, &e.id) {
-                            Ok(c) => {
-                                app.changed = true;
+                        let taken = session::ask_remotes(ctx, &mut app.session).and_then(|asked| {
+                            let code = session::take_hotp(ctx, &mut app.session, &e.id)?;
+                            Ok((asked, code))
+                        });
+                        match taken {
+                            Ok((asked, c)) => {
+                                // The other devices need the counter now. Leaving tries again
+                                // when it does not go.
+                                let sent = asked.send(ctx, &mut app.session).is_ok();
+                                if let Some(w) = asked.warning() {
+                                    warning = format!("; {w}");
+                                }
+                                app.changed = !sent || !warning.is_empty();
                                 c
                             }
                             Err(err) => {
@@ -271,9 +282,12 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
                     };
                     let secs = u64::from(app.session.vault.data.settings.clipboard_clear_secs);
                     match clipboard::copy(&code, secs) {
-                        Ok(()) => app.flash(format!("Copied {} (cleared in {secs}s)", e.label())),
+                        Ok(()) => app.flash(format!(
+                            "Copied {} (cleared in {secs}s){warning}",
+                            e.label()
+                        )),
                         // The code is spent for an HOTP account: show it.
-                        Err(err) => app.flash(format!("{} ({err})", group_code(&code))),
+                        Err(err) => app.flash(format!("{} ({err}){warning}", group_code(&code))),
                     }
                 }
             }

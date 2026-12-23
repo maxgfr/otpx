@@ -102,6 +102,10 @@ label of the form `otpx/v3/<purpose>`. The Argon2id costs are constants of the f
 - Used HOTP codes are remembered for an account that is deleted, for 3 years like its deletion. An
   otpx before this rule does not record it: an account deleted there and imported again can repeat
   codes.
+- An HOTP code is given after reading the counters on the remotes (3 seconds at most, not with
+  `--offline` or auto-sync off), and the new counter is sent at once. Two devices that cannot reach
+  a remote, or that ask at the same moment, can give the same code: otpx says when a remote did
+  not answer.
 - The vault id is not secret: a device link pointing at a repository seeded with an old copy of
   your vault passes the id check. Only use device links you made yourself.
 

@@ -25,9 +25,12 @@ export async function copyCode(a: Account, tag?: HTMLElement): Promise<string | 
   const v = app.vault;
   if (!v) return null;
   let code: string;
+  let missed: string[] = [];
   if (a.type === 'hotp') {
     try {
-      const next = await app.useHotp(a.id);
+      const next = await app.useHotp(a.id, (remotes) => {
+        missed = remotes;
+      });
       if (next === null) return null;
       code = next;
     } catch (e) {
@@ -42,13 +45,19 @@ export async function copyCode(a: Account, tag?: HTMLElement): Promise<string | 
     tag?.classList.remove('is-copied');
     toast(t('copied.cleared'));
   });
+  const warning = missed.length ? ` ${t('hotp.missed', { list: missed.join(', ') })}` : '';
   if (!ok) {
-    toast(t('copy.failed'), 'error');
+    // An HOTP code is spent and shown nowhere else.
+    const text = a.type === 'hotp' ? t('copy.failed.code', { code: groupCode(code) }) : t('copy.failed');
+    toast(text + warning, 'error');
     return code;
   }
   for (const el of document.querySelectorAll('.is-copied')) el.classList.remove('is-copied');
   tag?.classList.add('is-copied');
-  toast(secs > 0 ? t('copied.clears', { s: secs }) : t('copied'));
+  toast(
+    (secs > 0 ? t('copied.clears', { s: secs }) : t('copied')) + warning,
+    missed.length ? 'error' : 'info',
+  );
   return code;
 }
 
