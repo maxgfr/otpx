@@ -29,6 +29,12 @@ interface LocalData {
   remotes: RemoteConfig[];
 }
 
+/** Preferences synced with the vault. */
+export interface Settings {
+  auto_lock_secs: number;
+  clipboard_clear_secs: number;
+}
+
 type Listener = () => void;
 
 /** What the user set up in a remote, without what each sync records. */
@@ -120,13 +126,12 @@ export class App {
     this.store = store;
     this.file = (await store.get<string>('vault')) ?? null;
     this.prefs = { ...this.prefs, ...((await store.get<Prefs>('prefs')) ?? {}) };
-    const d = await store.get<Device>('device');
-    if (d) {
-      this.device = d;
-    } else {
-      this.device = { id: randomId(), name: guessDeviceName() };
-      await store.set('device', this.device);
-    }
+    // Two tabs opened at once are one device.
+    await exclusive(async () => {
+      const d = await store.get<Device>('device');
+      this.device = d ?? { id: randomId(), name: guessDeviceName() };
+      if (!d) await store.set('device', this.device);
+    });
     this.files = (await store.get<Map<string, FileSystemFileHandle>>('handles')) ?? new Map();
   }
 
@@ -152,8 +157,10 @@ export class App {
   }
 
   async savePrefs(p: Partial<Prefs>): Promise<void> {
-    this.prefs = { ...this.prefs, ...p };
-    await this.store.set('prefs', this.prefs);
+    await exclusive(async () => {
+      this.prefs = { ...this.prefs, ...((await this.store.get<Prefs>('prefs')) ?? {}), ...p };
+      await this.store.set('prefs', this.prefs);
+    });
   }
 
   async saveDevice(name: string): Promise<void> {
@@ -298,9 +305,18 @@ export class App {
     await this.changeHandles((files) => files.delete(name));
   }
 
+  /** Changes the synced settings `patch` holds, and only them: the others keep the value they
+   *  have now, here or in another tab. */
+  async saveSettings(patch: Partial<Settings>): Promise<void> {
+    const change = (vault: Vault) => vault.setSettings(JSON.stringify(patch), Date.now(), this.device.id);
+    // Not stored now (the key changed elsewhere): the change goes with the next save.
+    if (!(await this.save(true, change)) && this.vault) change(this.vault);
+  }
+
   /** Seals and stores the vault (and the device-local data, whose key follows the vault key),
-   *  merged with what another tab stored; syncs a moment later when remotes exist. */
-  async save(sync = true, change?: (vault: Vault) => void): Promise<void> {
+   *  merged with what another tab stored; syncs a moment later when remotes exist. `change` is
+   *  made on the merged vault. False when nothing was stored (see `mergeStored`). */
+  async save(sync = true, change?: (vault: Vault) => void): Promise<boolean> {
     const done = await this.withStored(async (vault, remotes) => {
       change?.(vault);
       const sealed = vault.seal();
@@ -313,6 +329,7 @@ export class App {
       this.syncTimer = setTimeout(() => void this.syncAll(), 800);
     }
     this.emit();
+    return done;
   }
 
   /** The current code of an HOTP account, its counter moved on: two tabs never give the same.

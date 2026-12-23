@@ -4,7 +4,7 @@ import { h, mount, rich } from '../dom';
 import { getLang, setLang, t } from '../i18n';
 import * as passkey from '../passkey';
 import * as pin from '../pin';
-import { app } from '../state';
+import { app, type Settings } from '../state';
 import { button, field, input, notice, pageHead, select, toast } from '../ui';
 import { message } from '../wasm';
 import { weakness } from './start';
@@ -19,12 +19,15 @@ interface Slot {
 export async function settings(main: HTMLElement, rerender: () => void): Promise<void> {
   const v = app.vault;
   if (!v) return;
-  const s = JSON.parse(v.settings()) as { auto_lock_secs: number; clipboard_clear_secs: number };
-  const saveSettings = async (patch: Partial<typeof s>) => {
-    v.setSettings(JSON.stringify({ ...s, ...patch }), Date.now(), app.device.id);
-    await app.save();
-    app.touch();
-    toast(t('saved'));
+  const s = JSON.parse(v.settings()) as Settings;
+  const saveSettings = async (patch: Partial<Settings>) => {
+    try {
+      await app.saveSettings(patch);
+      app.touch();
+      toast(t('saved'));
+    } catch (err) {
+      toast(message(err), 'error');
+    }
   };
   const autolock = select(
     [

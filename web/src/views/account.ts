@@ -4,7 +4,7 @@ import { groupCode, h, icon, mount, svgUrl } from '../dom';
 import { t } from '../i18n';
 import { app } from '../state';
 import { button, eyelet, field, input, linkRow, notice, pageHead, select, setEyelet, toast } from '../ui';
-import { type Account, accounts, codes, core, message } from '../wasm';
+import { type Account, accounts, codes, core, message, type Vault } from '../wasm';
 import { copyCode } from './list';
 
 function find(id: string): Account | null {
@@ -159,16 +159,23 @@ export function account(main: HTMLElement, id: string): () => void {
   return () => clearInterval(timer);
 }
 
+/** The fields of `now` that differ from the account `a` as the form showed it. */
+export function edited(a: Account, now: Partial<Account>): Partial<Account> {
+  return Object.fromEntries(
+    Object.entries(now).filter(([k, x]) => JSON.stringify(x) !== JSON.stringify(a[k as keyof Account])),
+  );
+}
+
 export function edit(main: HTMLElement, id: string): void {
   const a = find(id);
-  const v = app.vault;
-  if (!a || !v) {
+  if (!a || !app.vault) {
     location.hash = '#/';
     return;
   }
   const issuer = input({ value: a.issuer });
   const acct = input({ value: a.account });
-  const tags = input({ value: a.tags.join(', ') });
+  const tagText = a.tags.join(', ');
+  const tags = input({ value: tagText });
   const note = h('textarea', { rows: '2' }, a.note);
   const fav = h('input', { type: 'checkbox', id: 'fav', checked: a.favorite });
   const type = select(
@@ -210,27 +217,29 @@ export function edit(main: HTMLElement, id: string): void {
       onsubmit: (async (e: Event) => {
         e.preventDefault();
         try {
-          v.update(
-            JSON.stringify({
-              id: a.id,
-              issuer: issuer.value,
-              account: acct.value,
-              tags: tags.value
-                .split(',')
-                .map((x) => x.trim())
-                .filter(Boolean),
-              note: note.value,
-              favorite: fav.checked,
-              type: type.value,
-              algorithm: algo.value,
-              digits: Number(digits.value),
-              period: Number(period.value),
-              counter: Number(counter.value),
-            }),
-            Date.now(),
-            app.device.id,
-          );
-          await app.save();
+          // Only what was edited: another tab, or a code used meanwhile, may have changed the rest.
+          const fields: Partial<Account> = edited(a, {
+            issuer: issuer.value,
+            account: acct.value,
+            tags:
+              tags.value === tagText
+                ? a.tags
+                : tags.value
+                    .split(',')
+                    .map((x) => x.trim())
+                    .filter(Boolean),
+            note: note.value,
+            favorite: fav.checked,
+            type: type.value as Account['type'],
+            algorithm: algo.value,
+            digits: Number(digits.value),
+            period: Number(period.value),
+            counter: Number(counter.value),
+          });
+          const change = (vault: Vault) =>
+            vault.update(JSON.stringify({ ...fields, id: a.id }), Date.now(), app.device.id);
+          // Not stored now (the key changed elsewhere): the edit goes with the next save.
+          if (!(await app.save(true, change)) && app.vault) change(app.vault);
           toast(t('saved'));
           location.hash = `#/a/${a.id}`;
         } catch (err) {

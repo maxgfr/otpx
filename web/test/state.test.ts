@@ -165,3 +165,24 @@ test('two files of one name are two remotes, one file is one', async () => {
   expect(await b.addHandle(picked('vault.otpx', '/icloud'))).toBe('vault.otpx');
   expect((await tab(store)).files.size).toBe(2);
 });
+
+test('a setting changed keeps the others as they are now, in this tab and in others', async () => {
+  const { store, a, b } = await twoTabs();
+  const now = async () => JSON.parse((await tab(store)).vault?.settings() ?? '{}');
+  await a.saveSettings({ auto_lock_secs: 60 });
+  await a.saveSettings({ clipboard_clear_secs: 10 });
+  expect(await now()).toMatchObject({ auto_lock_secs: 60, clipboard_clear_secs: 10 });
+  await b.saveSettings({ clipboard_clear_secs: 60 });
+  expect(await now()).toMatchObject({ auto_lock_secs: 60, clipboard_clear_secs: 60 });
+  await Promise.all([a.saveSettings({ auto_lock_secs: 900 }), b.saveSettings({ clipboard_clear_secs: 20 })]);
+  expect(await now()).toMatchObject({ auto_lock_secs: 900, clipboard_clear_secs: 20 });
+});
+
+test('preferences changed in two tabs are both kept, and two tabs are one device', async () => {
+  const store = memory();
+  const [a, b] = await Promise.all([tab(store), tab(store)]);
+  expect(a.device.id).toBe(b.device.id);
+  await a.savePrefs({ lang: 'de' });
+  await b.savePrefs({ hideLock: true });
+  expect((await tab(store)).prefs).toEqual({ lang: 'de', hideLock: true });
+});

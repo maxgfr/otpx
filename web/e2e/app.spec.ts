@@ -352,6 +352,23 @@ test('an export names the tags and notes it drops before the download', async ({
   await kept;
 });
 
+test('each setting keeps what the others were changed to', async ({ page }) => {
+  await createVault(page);
+  await page.goto('/#/settings');
+  const toast = page.locator('#toast');
+  const lock = page.getByLabel('Lock after');
+  const clipboard = page.getByLabel('Clear the clipboard after');
+  await expect(lock).toHaveValue('300');
+  await lock.selectOption('60');
+  await expect(toast).toContainText('Saved');
+  await clipboard.selectOption('10');
+  await page.waitForTimeout(300);
+  await page.goto('/#/');
+  await page.goto('/#/settings');
+  await expect(clipboard).toHaveValue('10');
+  await expect(lock).toHaveValue('60');
+});
+
 test('files added in two tabs both sync after a reload', async ({ page, context }) => {
   await context.addInitScript(() => {
     Object.assign(window, {
