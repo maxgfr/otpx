@@ -130,7 +130,8 @@ fails its MAC, is refused. A remote can withhold updates or serve an older copy:
 timestamp, and what it hides comes back from the next device that syncs. Deletions are remembered
 for 3 years: a device offline longer than that can bring a deleted account back. GitHub writes are
 conditional on the file's sha; gists have no conditional write, so otpx merges what its write
-replaced (see above). GitHub tokens are stored in the keychain (CLI) or encrypted with a
+replaced (see above). A remote that cannot be set up never takes the place of one that works, nor
+its token. GitHub tokens are stored in the keychain (CLI) or encrypted with a
 key derived from the data key (web app).
 
 **Device links** (`otpx link`) carry remotes and tokens: they always need a passphrase, show their

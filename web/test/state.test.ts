@@ -1,6 +1,7 @@
-import { expect, test } from 'bun:test';
+import { afterEach, expect, test } from 'bun:test';
 import { App } from '../src/state';
 import { type Backing, memory } from '../src/store';
+import type { RemoteConfig } from '../src/sync';
 import { core } from './core';
 
 // The locks of a browser, which Bun does not have.
@@ -43,6 +44,11 @@ async function add(a: App, uri: string): Promise<void> {
 async function stored(store: Backing, password = 'pw'): Promise<string[]> {
   const v = core.Vault.unlockPassword((await store.get<string>('vault')) ?? '', password);
   return (JSON.parse(v.entries()) as { issuer: string }[]).map((e) => e.issuer).sort();
+}
+
+async function storedRemotes(store: Backing): Promise<RemoteConfig[]> {
+  const v = core.Vault.unlockPassword((await store.get<string>('vault')) ?? '', 'pw');
+  return JSON.parse(v.openLocal((await store.get<string>(`local:${v.id()}`)) ?? '')).remotes;
 }
 
 const github = (name: string) =>
@@ -118,6 +124,51 @@ test('a vault erased or replaced in one tab is not written back by the other', a
   await d.opened(core.Vault.create('other', Date.now(), 'x'));
   expect(await stored(store)).toEqual(['AWS']);
   expect(d.vault).toBeNull();
+});
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+/** GitHub holding `content` in every file; only the token `works` can write there. */
+function githubWith(content: string, works: string) {
+  const gh = { content, writes: 0 };
+  globalThis.fetch = (async (_url: string, init: RequestInit = {}) => {
+    const token = new Headers(init.headers).get('Authorization');
+    if (init.method === 'PUT') {
+      if (token !== `Bearer ${works}`) return Response.json({ message: 'no' }, { status: 403 });
+      gh.content = atob((JSON.parse(String(init.body)) as { content: string }).content);
+      gh.writes++;
+    }
+    const file = { sha: String(gh.writes), content: btoa(gh.content) };
+    return Response.json(init.method === 'PUT' ? { content: file } : file);
+  }) as typeof fetch;
+  return gh;
+}
+
+test('a remote that cannot be set up does not replace the one that works', async () => {
+  const { store, a } = await twoTabs();
+  const gh = githubWith(a.file ?? '', 'good');
+  expect(await a.addRemote({ ...github('github'), token: 'good' })).toEqual([
+    { name: 'github', result: 'up' },
+  ]);
+  a.vault?.addText(GH, Date.now(), a.device.id);
+  await a.save(false);
+  const now = async () => (await storedRemotes(store)).map((r) => ('token' in r ? r.token : ''));
+  // Another repository under its name, then the same one with a token that only reads.
+  await expect(a.addRemote({ ...github('github'), repo: 'me/other', token: 'good' })).rejects.toThrow(
+    'remote-taken',
+  );
+  expect(a.remotes).toMatchObject([{ repo: 'me/v', token: 'good' }]);
+  expect((await a.addRemote({ ...github('github'), token: 'reads' }))[0]?.error).toContain('403');
+  expect(gh.writes).toBe(0);
+  expect(await now()).toEqual(['good']);
+  // A token that writes takes its place.
+  githubWith(gh.content, 'new');
+  expect((await a.addRemote({ ...github('github'), token: 'new' }))[0]?.result).toBe('pushed');
+  expect(await now()).toEqual(['new']);
+  a.lock();
 });
 
 test('asking to write to an emptied file is not undone by what is stored', async () => {

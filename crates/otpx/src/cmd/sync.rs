@@ -189,8 +189,73 @@ fn get_token(ctx: &Ctx, a: &SetupArgs) -> anyhow::Result<String> {
     ))
 }
 
+/// Refused: `name` is the one of another target, which may be the only place some changes are.
+fn name_taken(here: &Remote) -> anyhow::Error {
+    fail(
+        exit::CONFLICT,
+        format!(
+            "a remote named {:?} already exists here ({}): give the new one another name with --name, or remove it first with `otpx sync remove {}`",
+            here.name,
+            here.describe(),
+            here.name
+        ),
+    )
+}
+
+/// Changes the entry of `remote` in the configuration, added when it is not there. Another otpx
+/// may have given its name to another target meanwhile: that one stays.
+fn record(ctx: &Ctx, remote: &Remote, change: impl FnOnce(&mut Remote)) -> anyhow::Result<()> {
+    let mut taken = None;
+    ctx.update_config(
+        |c| match c.remotes.iter_mut().find(|r| r.name == remote.name) {
+            Some(r) if r.kind == remote.kind => change(r),
+            Some(r) => taken = Some(name_taken(r)),
+            None => {
+                let mut r = remote.clone();
+                change(&mut r);
+                c.remotes.push(r);
+            }
+        },
+    )?;
+    taken.map_or(Ok(()), Err)
+}
+
+/// Takes a new remote whose set-up failed out of the configuration, with its token, unless it
+/// may have been written: the next sync then has to look at what that replaced.
+fn forget_failed(ctx: &Ctx, remote: &Remote) -> anyhow::Result<()> {
+    let mut gone = false;
+    ctx.update_config(|c| {
+        let before = c.remotes.len();
+        c.remotes.retain(|r| {
+            r.name != remote.name
+                || r.kind != remote.kind
+                || r.last_sync != 0
+                || r.unverified.is_some()
+        });
+        gone = c.remotes.len() < before;
+    })?;
+    if gone {
+        ctx.secrets().delete(&format!("remote:{}", remote.name))?;
+    }
+    Ok(())
+}
+
 fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
-    let (default_name, kind, token) = match &a.kind {
+    let name = a.name.clone().unwrap_or_else(|| {
+        match &a.kind {
+            SetupKind::Github { .. } => "github",
+            SetupKind::Gist { .. } => "gist",
+            SetupKind::Folder { .. } => "folder",
+        }
+        .to_owned()
+    });
+    let here = ctx.config().remote(&name).cloned();
+    // Before a token is asked or anything is made. `None`: a target that does not exist yet.
+    let check_name = |kind: Option<&RemoteKind>| match &here {
+        Some(r) if Some(&r.kind) != kind => Err(name_taken(r)),
+        _ => Ok(()),
+    };
+    let (kind, token) = match &a.kind {
         SetupKind::Github {
             repo,
             path,
@@ -200,6 +265,12 @@ fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             if !repo.contains('/') {
                 return Err(fail(exit::USAGE, "--repo is owner/name"));
             }
+            let kind = RemoteKind::Github {
+                repo: repo.clone(),
+                path: path.clone(),
+                branch: branch.clone(),
+            };
+            check_name(Some(&kind))?;
             let token = get_token(ctx, &a)?;
             if *create {
                 let exists = github::Repo::new(token.clone(), repo, path, branch)
@@ -229,17 +300,14 @@ fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
             if !private {
                 ctx.ui.warn(&format!("{repo} is public: the vault is encrypted, but a private repository hides even its existence and history"));
             }
-            (
-                "github",
-                RemoteKind::Github {
-                    repo: repo.clone(),
-                    path: path.clone(),
-                    branch: branch.clone(),
-                },
-                Some(token),
-            )
+            (kind, Some(token))
         }
         SetupKind::Gist { id, file } => {
+            let gist = |id: &str| RemoteKind::Gist {
+                id: id.to_owned(),
+                file: file.clone(),
+            };
+            check_name(id.as_deref().map(gist).as_ref())?;
             let token = get_token(ctx, &a)?;
             let id = match id {
                 Some(i) => i.clone(),
@@ -254,14 +322,7 @@ fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                     id
                 }
             };
-            (
-                "gist",
-                RemoteKind::Gist {
-                    id,
-                    file: file.clone(),
-                },
-                Some(token),
-            )
+            (gist(&id), Some(token))
         }
         SetupKind::Folder { path } => {
             ctx.check_folder(path)?;
@@ -270,10 +331,11 @@ fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
                     .map_err(|e| fail(exit::USAGE, format!("{}: {e}", path.display())))?;
             }
             let path = path.canonicalize()?;
-            ("folder", RemoteKind::Folder { path }, None)
+            let kind = RemoteKind::Folder { path };
+            check_name(Some(&kind))?;
+            (kind, None)
         }
     };
-    let name = a.name.clone().unwrap_or_else(|| default_name.to_owned());
     let remote = Remote {
         name: name.clone(),
         kind,
@@ -281,36 +343,37 @@ fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         seen_key: String::new(),
         unverified: None,
     };
-    if let Some(t) = &token {
-        ctx.secrets().set(&format!("remote:{name}"), t.as_bytes())?;
-    }
-    let backend = sync::backend(ctx, &remote)?;
-    let mut unverified = None;
+    let save_token = || match &token {
+        Some(t) => ctx.secrets().set(&format!("remote:{name}"), t.as_bytes()),
+        None => Ok(()),
+    };
+    // A new remote is in the configuration before it is written: an export does not go over it,
+    // and what a write there replaced is still looked for if this process stops.
+    let mut register = || -> anyhow::Result<()> {
+        if here.is_none() {
+            record(ctx, &remote, |_| ())?;
+            save_token()?;
+        }
+        Ok(())
+    };
+    let backend = sync::backend_with(&remote, token.clone().unwrap_or_default());
     let attached = attach(
         ctx,
         &remote,
         backend.as_ref(),
         a.replace_local,
-        &mut unverified,
+        &mut register,
+        &mut |v| sync::keep_unverified(ctx, &name, v),
     );
-    if attached.is_err() && unverified.is_some() {
-        // It wrote there but could not see what that replaced: kept, so the next sync looks.
-        ctx.update_config(|c| {
-            c.remotes.retain(|r| r.name != name);
-            c.remotes.push(Remote {
-                unverified,
-                ..remote.clone()
-            });
-        })?;
+    if let Err(e) = attached {
+        // One that was there stays as it was, with the token it had.
+        if here.is_none() {
+            forget_failed(ctx, &remote)?;
+        }
+        return Err(e);
     }
-    attached?;
-    ctx.update_config(|c| {
-        c.remotes.retain(|r| r.name != name);
-        c.remotes.push(Remote {
-            last_sync: now_ms(),
-            ..remote.clone()
-        });
-    })?;
+    record(ctx, &remote, |r| r.last_sync = now_ms())?;
+    save_token()?;
     ctx.ui.emit(
         "remote_added",
         json!({ "name": name, "target": remote.describe() }),
@@ -319,12 +382,14 @@ fn setup(a: SetupArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
 }
 
 /// First contact with a remote: push the local vault, merge, or fetch it on a new device.
+/// `register` is called before the first write there.
 pub fn attach(
     ctx: &Ctx,
     remote: &Remote,
     backend: &dyn Backend,
     replace_local: bool,
-    unverified: &mut Option<String>,
+    register: &mut dyn FnMut() -> anyhow::Result<()>,
+    unverified: sync::Unverified,
 ) -> anyhow::Result<()> {
     let local = ctx.store.read()?;
     let fetched = backend.fetch()?;
@@ -360,9 +425,9 @@ pub fn attach(
                 ctx.ui.say("Replaced the local vault with the remote one (the old one is in `otpx backup ls`). Unlock with `otpx unlock`.");
                 return Ok(());
             }
-            sync_with(ctx, backend, remote, unverified)
+            sync_with(ctx, backend, remote, register, unverified)
         }
-        (Some(_), _) => sync_with(ctx, backend, remote, unverified),
+        (Some(_), _) => sync_with(ctx, backend, remote, register, unverified),
     }
 }
 
@@ -370,13 +435,12 @@ fn sync_with(
     ctx: &Ctx,
     backend: &dyn Backend,
     remote: &Remote,
-    unverified: &mut Option<String>,
+    register: &mut dyn FnMut() -> anyhow::Result<()>,
+    unverified: sync::Unverified,
 ) -> anyhow::Result<()> {
     let mut s = session::open(ctx)?;
-    let synced = sync::sync_one(ctx, backend, &mut s, remote, &mut |v| {
-        *unverified = v.map(str::to_owned);
-        Ok(())
-    });
+    register()?;
+    let synced = sync::sync_one(ctx, backend, &mut s, remote, unverified);
     // What was merged before a failure stays.
     session::write_local(ctx, &mut s)?;
     let o = synced?;

@@ -304,7 +304,7 @@ impl Backend for Gist {
     ) -> Result<Version, PushError> {
         // Gists have no conditional write: check the revision right before writing. What still
         // gets in between is found by `written_since`.
-        let gist = self.read(None)?;
+        let gist = self.read(None).map_err(PushError::Refused)?;
         let has_file = !gist["files"][&self.file].is_null();
         if (base.is_none() && has_file) || base.is_some_and(|b| *b != head(&gist)) {
             return Err(PushError::Conflict);
@@ -316,11 +316,13 @@ impl Backend for Gist {
             &body,
         )?;
         if status != 200 {
-            return Err(PushError::Other(status_error(
-                &format!("gist {}", self.id),
-                status,
-                &text,
-            )));
+            let e = status_error(&format!("gist {}", self.id), status, &text);
+            // Another answer (a server error, a timeout) may come after the write was made.
+            return Err(match status {
+                408 => PushError::Other(e),
+                400..500 => PushError::Refused(e),
+                _ => PushError::Other(e),
+            });
         }
         let v: Value = serde_json::from_str(&text).map_err(anyhow::Error::from)?;
         // Another write right after this one may be the current revision already.

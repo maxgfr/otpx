@@ -25,6 +25,8 @@ pub type Version = String;
 pub enum PushError {
     /// The remote changed since it was read.
     Conflict,
+    /// The write was refused, or not even tried: the remote is as it was.
+    Refused(anyhow::Error),
     /// Anything else.
     Other(anyhow::Error),
 }
@@ -68,6 +70,16 @@ pub trait Backend {
 /// Keeps the version a push started from until what it replaced is merged, even when this
 /// process stops in between: called with `Some` before the push, `None` once all is merged.
 pub type Unverified<'a> = &'a mut dyn FnMut(Option<&str>) -> anyhow::Result<()>;
+
+/// Keeps in the configuration what a write on the remote `name` still has to be checked against
+/// (see [`Unverified`]).
+pub fn keep_unverified(ctx: &Ctx, name: &str, base: Option<&str>) -> anyhow::Result<()> {
+    ctx.update_config(|c| {
+        if let Some(r) = c.remotes.iter_mut().find(|r| r.name == name) {
+            r.unverified = base.map(str::to_owned);
+        }
+    })
+}
 
 /// The token of a remote (keychain), or from the environment.
 pub fn token(ctx: &Ctx, remote: &Remote) -> anyhow::Result<String> {
@@ -278,6 +290,7 @@ pub fn sync_one(
     let device = ctx.config().device_name;
     let seen_key = &remote.seen_key;
     let mut since = remote.unverified.clone();
+    let resumed = since.is_some();
     let mut history = History::default();
     let (mut pulled, mut pushed, mut unseen) = (false, false, false);
     // Another device's write was merged since the last push: it has to go up again.
@@ -336,6 +349,13 @@ pub fn sync_one(
                 history.ours = Some((version, json));
             }
             Err(PushError::Conflict) => continue,
+            Err(PushError::Refused(e)) => {
+                // Nothing was replaced: only what an earlier write left to check stays.
+                if !pushed && !resumed {
+                    unverified(None)?;
+                }
+                return Err(e);
+            }
             Err(PushError::Other(e)) => return Err(e),
         }
     }
@@ -377,13 +397,7 @@ pub fn sync_all(
     let mut done = Vec::new();
     let mut errors = Vec::new();
     for r in &remotes {
-        let mut unverified = |v: Option<&str>| {
-            ctx.update_config(|c| {
-                if let Some(x) = c.remotes.iter_mut().find(|x| x.name == r.name) {
-                    x.unverified = v.map(str::to_owned);
-                }
-            })
-        };
+        let mut unverified = |v: Option<&str>| keep_unverified(ctx, &r.name, v);
         let res = backend(ctx, r).and_then(|b| sync_one(ctx, b.as_ref(), s, r, &mut unverified));
         match res {
             Ok(o) => {

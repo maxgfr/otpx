@@ -1551,6 +1551,8 @@ struct GistState {
     truncated: bool,
     /// Do not list the last revision in this many reads.
     lag: u32,
+    /// Answer 403 to writes: the token can only read.
+    read_only: bool,
     patches: u32,
 }
 
@@ -1583,7 +1585,13 @@ fn gist_server(state: &Arc<Mutex<GistState>>) -> String {
             let url = req.url().to_owned();
             let mut s = st.lock().unwrap();
             let last = s.revisions.len() - 1;
-            let resp = if url == "/gists/g" && *req.method() == Method::Patch {
+            let patch = *req.method() == Method::Patch;
+            let resp = if patch && (s.read_only || url != "/gists/g") {
+                Response::from_string("{}").with_status_code(403)
+            } else if url == "/gists/h" {
+                // Another gist, without a vault, that nobody here can write.
+                Response::from_string(s.answer(0, false))
+            } else if patch {
                 let mut body = String::new();
                 req.as_reader().read_to_string(&mut body).unwrap();
                 let v: Value = serde_json::from_str(&body).unwrap();
@@ -1709,6 +1717,36 @@ impl GistScene {
     fn set(&self, f: impl FnOnce(&mut GistState)) {
         f(&mut self.state.lock().unwrap());
     }
+
+    /// `otpx sync setup gist --id <id>`, with more arguments.
+    fn setup(&self, id: &str, token: &str, more: &[&str]) -> Output {
+        let mut args = vec!["sync", "setup", "gist", "--id", id, "--token-stdin"];
+        args.extend_from_slice(more);
+        self.cmd(&args)
+            .write_stdin(format!("{token}\n"))
+            .output()
+            .unwrap()
+    }
+
+    /// The remotes and their tokens, without what each sync records.
+    fn configured(&self) -> (Value, Value) {
+        let read = |f: &str| -> Value {
+            let p = self.a.dir.join("cfg").join(f);
+            serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+        };
+        let mut remotes = read("config.json")["remotes"].clone();
+        for r in remotes.as_array_mut().unwrap() {
+            r.as_object_mut()
+                .unwrap()
+                .retain(|k, _| k != "last_sync" && k != "seen_key");
+        }
+        let mut secrets = read("secrets.json");
+        secrets
+            .as_object_mut()
+            .unwrap()
+            .retain(|k, _| k.starts_with("remote:"));
+        (remotes, secrets)
+    }
 }
 
 const ALL: [&str; 4] = ["AWS", "Bank", "GitHub", "Mail"];
@@ -1815,6 +1853,33 @@ fn a_gist_slow_to_list_a_write_is_read_again() {
     s.set(|g| g.lag = 0);
     assert_eq!(code(&s.sync()), 0);
     assert_eq!(s.remote(), ["Bank", "GitHub"]);
+}
+
+#[test]
+fn a_setup_the_remote_refuses_leaves_the_working_one() {
+    let s = GistScene::new();
+    let before = s.configured();
+    s.a.ok(&["--offline", "add", GH]);
+    // Another gist under the name of this one.
+    let out = s.setup("h", "read-only", &[]);
+    assert_eq!(code(&out), 7, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(s.configured(), before);
+    // Under its own name: it cannot be written, so it is not a remote.
+    let out = s.setup("h", "read-only", &["--name", "other"]);
+    assert_eq!(code(&out), 8, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(s.configured(), before);
+    // The same gist with a token that only reads.
+    s.set(|g| g.read_only = true);
+    let out = s.setup("g", "read-only", &[]);
+    assert_eq!(code(&out), 8, "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(s.configured(), before);
+    s.set(|g| g.read_only = false);
+    assert_eq!(code(&s.sync()), 0);
+    assert_eq!(s.remote(), ["Bank", "GitHub"]);
+    // A new token that writes takes the place of the old one.
+    assert_eq!(code(&s.setup("g", "new", &[])), 0);
+    assert_eq!(s.configured().0, before.0);
+    assert_ne!(s.configured().1, before.1);
 }
 
 #[test]

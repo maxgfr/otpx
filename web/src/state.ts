@@ -6,6 +6,7 @@ import {
   alone,
   type Backend,
   backendOf,
+  describeRemote,
   localServer,
   type Outcome,
   type RemoteConfig,
@@ -36,6 +37,13 @@ export interface Settings {
 }
 
 type Listener = () => void;
+
+/** What a sync did with one remote. */
+export interface SyncResult {
+  name: string;
+  result?: Outcome;
+  error?: string;
+}
 
 /** What the user set up in a remote, without what each sync records. */
 function setup(r: RemoteConfig): string {
@@ -260,6 +268,35 @@ export class App {
     await this.withStored((vault, remotes) => this.writeRemotes(vault, remotes));
   }
 
+  /** Adds a remote, or gives the one of this name another token, and syncs. The name of another
+   *  target is refused (`remote-taken`): that one may be the only place some changes are. A token
+   *  that does not work never replaces the one a remote has. */
+  async addRemote(r: RemoteConfig): Promise<SyncResult[]> {
+    // The result of a sync under way would say nothing of this remote.
+    while (this.syncing) await new Promise((done) => setTimeout(done, 100));
+    const before: RemoteConfig[] = [];
+    const change = (fn: (remotes: RemoteConfig[]) => RemoteConfig[]) =>
+      this.withStored((vault, remotes) => this.writeRemotes(vault, fn(remotes)));
+    const added = await change((remotes) => {
+      const old = remotes.find((x) => x.name === r.name);
+      if (old && describeRemote(old) !== describeRemote(r)) throw new SyncError('remote-taken');
+      if (old) before.push(old);
+      return [...remotes.filter((x) => x !== old), r];
+    });
+    this.emit();
+    if (!added) return [];
+    const out = await this.syncAll();
+    const [old] = before;
+    if (old && 'token' in old && out.some((x) => x.name === r.name && x.error)) {
+      const token = old.token;
+      await change((remotes) =>
+        remotes.map((x) => (x.name === r.name && 'token' in x ? { ...x, token } : x)),
+      );
+      this.emit();
+    }
+    return out;
+  }
+
   /** Reads what another tab stored. Returns whether something changed. */
   async refresh(): Promise<boolean> {
     const before = this.file;
@@ -351,7 +388,7 @@ export class App {
   }
 
   /** Syncs with every remote; returns per-remote results. */
-  async syncAll(): Promise<{ name: string; result?: Outcome; error?: string }[]> {
+  async syncAll(): Promise<SyncResult[]> {
     const vault = this.vault;
     if (!vault) return [];
     if (this.syncing) {
@@ -362,7 +399,7 @@ export class App {
     this.syncing = true;
     this.lastError = null;
     this.emit();
-    const out: { name: string; result?: Outcome; error?: string }[] = [];
+    const out: SyncResult[] = [];
     try {
       for (const r of this.allRemotes()) {
         const b: Backend | null = backendOf(r, this.files);
@@ -430,7 +467,7 @@ export class App {
 
   /** The user chose to write this browser's vault to a file remote found empty: it is synced
    *  as a new remote (whatever the file holds by then is still merged first). */
-  async overwriteEmptied(name: string): Promise<{ name: string; result?: Outcome; error?: string }[]> {
+  async overwriteEmptied(name: string): Promise<SyncResult[]> {
     const r = this.remotes.find((x) => x.name === name);
     if (r?.kind !== 'file' || !this.emptied.has(name)) return [];
     r.lastSync = 0;

@@ -15,6 +15,10 @@ meanwhile. Snapshots of every local write: `otpx backup ls`.
 - Folder (iCloud Drive, Dropbox, Syncthing, USB): `otpx sync setup folder <path> --json`
   (no token, the agent may run it).
 
+A name is one target: `--name` for a second repository or gist, or `otpx sync remove <name>`
+first (exit 7 otherwise). The same setup again only changes the token, once a sync with the new
+one worked. A setup that fails leaves the remotes as they were.
+
 Several remotes can be active; `otpx sync ls --json`, `otpx sync --json`,
 `otpx sync remove <name> --json`.
 

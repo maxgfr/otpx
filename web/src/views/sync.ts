@@ -3,8 +3,8 @@
 import { h, icon, mount, rich, svgUrl } from '../dom';
 import { createNewFile, filePickers, pickExistingFile } from '../filepick';
 import { duration, t } from '../i18n';
-import { app } from '../state';
-import { createGist, describeRemote, type Outcome, type RemoteConfig } from '../sync';
+import { app, type SyncResult } from '../state';
+import { createGist, describeRemote, type Outcome, type RemoteConfig, SyncError } from '../sync';
 import { button, field, input, linkRow, notice, pageHead, toast } from '../ui';
 import { core, message } from '../wasm';
 
@@ -15,7 +15,7 @@ const results: Record<Outcome, () => string> = {
   merged: () => t('sync.result.merged'),
 };
 
-function report(out: { name: string; result?: Outcome; error?: string }[]): void {
+function report(out: SyncResult[]): void {
   for (const r of out) {
     if (r.error)
       toast(
@@ -96,12 +96,12 @@ export function syncView(main: HTMLElement, base: string): void {
   const off = app.on(renderList);
 
   const addRemote = async (r: RemoteConfig) => {
-    app.remotes = app.remotes.filter((x) => x.name !== r.name);
-    app.remotes.push(r);
-    await app.saveLocal();
+    const out = await app.addRemote(r);
     renderList();
-    await runSync();
+    report(out);
   };
+  const failure = (err: unknown, name: string) =>
+    notice(message(err) === 'remote-taken' ? t('receive.device.exists', { name }) : message(err), 'error');
 
   // GitHub repository.
   const repo = input({ placeholder: 'you/otpx-vault', required: true, pattern: '[^/\\s]+/[^/\\s]+' });
@@ -127,7 +127,7 @@ export function syncView(main: HTMLElement, base: string): void {
           });
           mount(ghStatus);
         } catch (err) {
-          mount(ghStatus, notice(message(err), 'error'));
+          mount(ghStatus, failure(err, 'github'));
         }
       }) as EventListener,
     },
@@ -166,12 +166,15 @@ export function syncView(main: HTMLElement, base: string): void {
       onsubmit: (async (e: Event) => {
         e.preventDefault();
         try {
+          // Before a gist is made that could not be added.
+          if (!gistId.value.trim() && app.remotes.some((r) => r.name === 'gist'))
+            throw new SyncError('remote-taken');
           const tok = gistToken.value.trim();
           const id = gistId.value.trim() || (await createGist(tok, 'vault.otpx'));
           await addRemote({ kind: 'gist', name: 'gist', id, file: 'vault.otpx', token: tok, lastSync: 0 });
           mount(gistStatus);
         } catch (err) {
-          mount(gistStatus, notice(message(err), 'error'));
+          mount(gistStatus, failure(err, 'gist'));
         }
       }) as EventListener,
     },
