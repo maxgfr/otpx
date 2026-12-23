@@ -1430,6 +1430,25 @@ fn a_counter_an_older_version_put_back_is_corrected_on_the_remote() {
 }
 
 #[test]
+fn adding_an_hotp_account_does_not_show_a_code_that_comes_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    let out = d.run(&["add", HOTP]);
+    assert_eq!(code(&out), 0);
+    // As people read it: "755 224".
+    let shown = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(shown.contains("Added Bank (alice)"), "{shown}");
+    let first = d.ok(&["code", "bank"]);
+    assert_eq!(first.trim(), "755224");
+    assert!(!shown.replace(' ', "").contains(first.trim()), "{shown}");
+}
+
+#[test]
 fn an_import_ahead_of_the_vault_moves_the_counter_on() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");

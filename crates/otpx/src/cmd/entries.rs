@@ -205,11 +205,14 @@ pub fn add(a: AddArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         match a.how {
             Added::New => {
                 ctx.ui.emit("added", entry_json(&a.entry));
-                let c = a.entry.code_at(now_secs());
-                ctx.ui.say(&format!(
-                    "Added {label}  {}",
+                // An HOTP code is given once, by `otpx code`: one shown here would come again.
+                let right = if a.entry.kind == Kind::Hotp {
+                    ctx.ui.dim("(hotp: otpx code)")
+                } else {
+                    let c = a.entry.code_at(now_secs());
                     ctx.ui.paint(&group_code(&c.code), "1")
-                ));
+                };
+                ctx.ui.say(&format!("Added {label}  {right}"));
             }
             Added::Same | Added::Advanced => ctx.ui.warn(&format!(
                 "{label} is already in the vault (same secret): skipped"
