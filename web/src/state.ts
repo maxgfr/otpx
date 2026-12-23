@@ -3,6 +3,7 @@
 import { ensureWriteAccess } from './filepick';
 import { type Backing, idb } from './store';
 import {
+  alone,
   type Backend,
   backendOf,
   localServer,
@@ -35,10 +36,14 @@ function setup(r: RemoteConfig): string {
   return JSON.stringify({ ...r, lastSync: 0, seenKey: '' });
 }
 
-/** Runs `fn` alone among the tabs of this browser. */
-async function exclusive<T>(fn: () => Promise<T>): Promise<T> {
-  const locks = (navigator as Navigator & { locks?: LockManager }).locks;
-  return locks ? locks.request('otpx-vault', fn) : fn();
+/** Runs `fn` alone among the tabs of this browser: what it reads from the store is still there
+ *  when it writes. */
+function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+  return alone('otpx-vault', fn);
+}
+
+async function sameFile(a: FileSystemFileHandle, b: FileSystemFileHandle): Promise<boolean> {
+  return a === b || (await a.isSameEntry?.(b)) === true;
 }
 
 function guessDeviceName(): string {
@@ -233,7 +238,10 @@ export class App {
     const mine = this.remotes;
     const run = exclusive(async () => {
       if (!(await this.mergeStored(vault))) return false;
-      await fn(vault, await this.mergeRemotes(vault, mine));
+      const remotes = await this.mergeRemotes(vault, mine);
+      // Another tab may have added a file: its remote is useless without its handle.
+      this.files = (await this.store.get<typeof this.files>('handles')) ?? this.files;
+      await fn(vault, remotes);
       return true;
     });
     this.writes = Promise.allSettled([this.writes, run]);
@@ -260,8 +268,34 @@ export class App {
     return changed;
   }
 
-  async saveHandles(): Promise<void> {
-    await this.store.set('handles', this.files);
+  /** Changes the stored file handles, with those other tabs stored meanwhile. */
+  private async changeHandles<T>(fn: (files: typeof this.files) => Promise<T> | T): Promise<T> {
+    return exclusive(async () => {
+      const files = new Map(await this.store.get<typeof this.files>('handles'));
+      const done = await fn(files);
+      await this.store.set('handles', files);
+      this.files = files;
+      return done;
+    });
+  }
+
+  /** Keeps the handle of a file to sync with. Returns the name of its remote: the name of the
+   *  file, numbered when it is the one of another file. */
+  async addHandle(handle: FileSystemFileHandle): Promise<string> {
+    return this.changeHandles(async (files) => {
+      let name = handle.name;
+      for (let n = 2; ; n++) {
+        const taken = files.get(name);
+        if (!taken || (await sameFile(taken, handle))) break;
+        name = `${handle.name} (${n})`;
+      }
+      files.set(name, handle);
+      return name;
+    });
+  }
+
+  async removeHandle(name: string): Promise<void> {
+    await this.changeHandles((files) => files.delete(name));
   }
 
   /** Seals and stores the vault (and the device-local data, whose key follows the vault key),

@@ -81,10 +81,9 @@ export function syncView(main: HTMLElement, base: string): void {
                 t('sync.remove'),
                 async () => {
                   app.remotes = app.remotes.filter((x) => x.name !== r.name);
-                  app.files.delete(r.name);
                   app.emptied.delete(r.name);
                   await app.saveLocal();
-                  await app.saveHandles();
+                  if (r.kind === 'file') await app.removeHandle(r.name);
                   renderList();
                 },
                 { kind: 'quiet' },
@@ -192,10 +191,8 @@ export function syncView(main: HTMLElement, base: string): void {
   const addFile = async (pick: () => Promise<FileSystemFileHandle>) => {
     try {
       const handle = await pick();
-      const name = handle.name;
-      app.files.set(name, handle);
+      const name = await app.addHandle(handle);
       app.emptied.delete(name);
-      await app.saveHandles();
       await addRemote({ kind: 'file', name, lastSync: 0 });
     } catch (err) {
       if (!/abort/i.test(message(err))) toast(message(err), 'error');

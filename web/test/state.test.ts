@@ -3,6 +3,19 @@ import { App } from '../src/state';
 import { type Backing, memory } from '../src/store';
 import { core } from './core';
 
+// The locks of a browser, which Bun does not have.
+const queues = new Map<string, Promise<unknown>>();
+Object.defineProperty(navigator, 'locks', {
+  configurable: true,
+  value: {
+    request<T>(name: string, fn: () => Promise<T>): Promise<T> {
+      const run = (queues.get(name) ?? Promise.resolve()).then(fn, fn);
+      queues.set(name, run);
+      return run;
+    },
+  },
+});
+
 const GH = 'otpauth://totp/GitHub:me?secret=JBSWY3DPEHPK3PXP&issuer=GitHub';
 const AWS = 'otpauth://totp/AWS:root?secret=GEZDGNBVGY3TQOJQ&issuer=AWS';
 const BANK = 'otpauth://hotp/Bank:a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0&issuer=Bank';
@@ -117,4 +130,38 @@ test('asking to write to an emptied file is not undone by what is stored', async
   expect(a.remotes.map((r) => r.lastSync)).toEqual([0]);
   await b.saveLocal();
   expect((await tab(store)).remotes.map((r) => r.lastSync)).toEqual([0]);
+});
+
+/** A file picked in the browser; two handles of one `path` are the same file. */
+function picked(name: string, path = name): FileSystemFileHandle {
+  const h = { name, path, isSameEntry: async (o: unknown) => (o as { path: string }).path === path };
+  return h as unknown as FileSystemFileHandle;
+}
+
+test('files added in two tabs are both still there after a reload', async () => {
+  const { store, a, b } = await twoTabs();
+  for (const [app, file] of [
+    [a, 'one.otpx'],
+    [b, 'two.otpx'],
+  ] as const) {
+    const name = await app.addHandle(picked(file));
+    app.remotes.push({ kind: 'file', name, lastSync: 0 });
+    await app.saveLocal();
+  }
+  const c = await tab(store);
+  expect(c.remotes.map((r) => r.name).sort()).toEqual(['one.otpx', 'two.otpx']);
+  expect([...c.files.keys()].sort()).toEqual(['one.otpx', 'two.otpx']);
+  // The first tab can sync with the file of the second one without a reload.
+  await a.refresh();
+  expect(a.files.has('two.otpx')).toBe(true);
+  await b.removeHandle('two.otpx');
+  expect([...(await tab(store)).files.keys()]).toEqual(['one.otpx']);
+});
+
+test('two files of one name are two remotes, one file is one', async () => {
+  const { store, a, b } = await twoTabs();
+  expect(await a.addHandle(picked('vault.otpx', '/icloud'))).toBe('vault.otpx');
+  expect(await b.addHandle(picked('vault.otpx', '/dropbox'))).toBe('vault.otpx (2)');
+  expect(await b.addHandle(picked('vault.otpx', '/icloud'))).toBe('vault.otpx');
+  expect((await tab(store)).files.size).toBe(2);
 });

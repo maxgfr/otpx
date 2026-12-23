@@ -352,6 +352,54 @@ test('an export names the tags and notes it drops before the download', async ({
   await kept;
 });
 
+test('files added in two tabs both sync after a reload', async ({ page, context }) => {
+  await context.addInitScript(() => {
+    Object.assign(window, {
+      showOpenFilePicker: async () => [
+        await (await navigator.storage.getDirectory()).getFileHandle(`${window.name}.otpx`, { create: true }),
+      ],
+    });
+  });
+  await createVault(page);
+  const second = await context.newPage();
+  await second.goto('/');
+  const unlock = async (tab: Page) => {
+    await tab.getByLabel('Master password').fill(PW);
+    await tab.getByRole('button', { name: 'Unlock' }).click();
+    await expect(tab.getByRole('heading', { name: 'No account yet' })).toBeVisible();
+  };
+  await unlock(second);
+  // Both tabs are open before either adds its file.
+  for (const [tab, name] of [
+    [page, 'one'],
+    [second, 'two'],
+  ] as const) {
+    await tab.evaluate((n) => {
+      window.name = n;
+    }, name);
+    await tab.goto('/#/sync');
+    await tab.getByText('A file on this computer').click();
+    await tab.getByRole('button', { name: 'Use an existing file' }).click();
+    await expect(tab.locator('#toast')).toContainText(`${name}.otpx: Synced`);
+  }
+  await second.close();
+  await page.goto('/#/');
+  await page.reload();
+  await unlock(page);
+  const read = (name: string) =>
+    page.evaluate(async (n) => {
+      const dir = await navigator.storage.getDirectory();
+      return (await (await dir.getFileHandle(n)).getFile()).text();
+    }, `${name}.otpx`);
+  const before = [await read('one'), await read('two')];
+  await page.goto('/#/add');
+  await page.getByRole('tab', { name: 'Paste' }).click();
+  await page.getByLabel('Links').fill(GH);
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect.poll(async () => (await read('one')) !== before[0]).toBe(true);
+  await expect.poll(async () => (await read('two')) !== before[1]).toBe(true);
+});
+
 test('a Google export that would hold no account is refused and says why', async ({ page }) => {
   await createVault(page);
   let downloads = 0;
