@@ -1140,6 +1140,58 @@ fn a_folder_remote_is_never_the_vault_itself() {
 }
 
 #[test]
+fn export_options_that_cannot_hold_are_refused_before_anything_is_written() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH]);
+    d.ok(&["add", AWS]);
+    let p = t.path().join("one");
+    let o = p.to_str().unwrap();
+    d.ok(&["lock"]);
+    for args in [
+        // The vault is encrypted whole: some accounts of it would be a false promise.
+        &["-f", "otpx", "-o", o, "aws"][..],
+        &["-f", "nope", "-o", o],
+        &["-f", "csv", "--encrypt", "-o", o],
+        // It would write the secrets in clear.
+        &["-f", "aegis", "--password-stdin", "-o", o],
+        &["-f", "csv", "--qr"],
+        &["-f", "uris", "--stdout", "-o", o],
+        &["-f", "uris"],
+    ] {
+        let out = d.run(&[&["export"], args].concat());
+        assert_eq!(
+            code(&out),
+            2,
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(!p.exists(), "{args:?}");
+    }
+    d.stdin(&["unlock", "--password-stdin"], &format!("{PW}\n"));
+    // The two ways to do it: the whole vault, or some accounts encrypted another way.
+    d.ok(&["export", "-f", "otpx", "-o", o]);
+    let some = t.path().join("some");
+    let out = d.stdin(
+        &[
+            "export",
+            "-f",
+            "aegis",
+            "--encrypt",
+            "--password-stdin",
+            "-o",
+            some.to_str().unwrap(),
+            "aws",
+        ],
+        "aegis pw\n",
+    );
+    assert_eq!(code(&out), 0);
+    assert!(!std::fs::read_to_string(&some).unwrap().contains("AWS"));
+}
+
+#[test]
 fn an_export_that_would_be_empty_is_not_written() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");

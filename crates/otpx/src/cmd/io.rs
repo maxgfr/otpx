@@ -225,7 +225,7 @@ pub struct ExportArgs {
     /// Read the export password from stdin
     #[arg(long)]
     password_stdin: bool,
-    /// Only accounts matching these queries
+    /// Only accounts matching these queries (not with otpx, which is always the whole vault)
     queries: Vec<String>,
 }
 
@@ -245,6 +245,12 @@ fn check_export(a: &ExportArgs, ctx: &Ctx) -> anyhow::Result<Option<ExportFormat
             names.join(", ")
         ));
     };
+    if fmt.is_none() && !a.queries.is_empty() {
+        return usage(
+            "--format otpx is the whole vault, not some accounts of it: use --format aegis --encrypt for an encrypted file of these accounts, or `otpx share box`"
+                .into(),
+        );
+    }
     if a.qr && !matches!(fmt, Some(ExportFormat::Google | ExportFormat::Uris)) {
         return usage("--qr works with --format google or uris".into());
     }

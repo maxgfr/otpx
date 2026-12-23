@@ -407,6 +407,9 @@ impl Vault {
         now: f64,
     ) -> Result<String, JsError> {
         if format == "otpx" {
+            if !ids.trim().is_empty() {
+                return Err(err("the otpx format is the whole vault, not some accounts"));
+            }
             return self.seal();
         }
         let picked = self.pick(ids)?;

@@ -26,7 +26,7 @@ Export (`otpx export --format F --out FILE`; files are written 0600):
 | `aegis` | Aegis; `--encrypt` asks for a password (the only encrypted third-party format) |
 | `2fas`, `andotp`, `bitwarden`, `csv` | those apps |
 | `paper` | printable HTML: a QR code and the secret per account |
-| `otpx` | the encrypted vault itself |
+| `otpx` | the encrypted vault itself, always whole: account queries are refused (exit 2) |
 
 Tags and notes: `otpx`, `aegis` and `csv` keep both. `andotp` drops notes, `bitwarden`
 drops tags, `2fas`, `uris`, `google` and `paper` drop both. The export warns first and names the
