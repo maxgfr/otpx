@@ -337,7 +337,7 @@ export class App {
   async useHotp(id: string): Promise<string | null> {
     let code: string | null = null;
     await this.save(true, (vault) => {
-      code = vault.useHotp(id, Date.now(), this.device.id);
+      code = vault.useHotp(id);
     });
     return code;
   }

@@ -571,9 +571,9 @@ pub fn still_there<'a>(data: &'a VaultData, id: &str) -> anyhow::Result<&'a Entr
 /// The current code of an HOTP account, its counter moved on. One step for every otpx
 /// process: two of them never give the same code.
 pub fn take_hotp(ctx: &Ctx, s: &mut Session, id: &str) -> anyhow::Result<String> {
-    change_local(ctx, s, |data, device| {
+    change_local(ctx, s, |data, _| {
         still_there(data, id)?;
-        let code = data.use_hotp(id, now_ms(), device).map_err(core_failure)?;
+        let code = data.use_hotp(id).map_err(core_failure)?;
         Ok(code.code)
     })
 }

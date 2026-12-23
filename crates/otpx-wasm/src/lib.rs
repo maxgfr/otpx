@@ -253,8 +253,8 @@ impl Vault {
 
     /// HOTP: the code to use now, and the counter moves on.
     #[wasm_bindgen(js_name = useHotp)]
-    pub fn use_hotp(&mut self, id: &str, now: f64, device: &str) -> Result<String, JsError> {
-        let c = self.inner.data.use_hotp(id, ms(now), device).map_err(err)?;
+    pub fn use_hotp(&mut self, id: &str) -> Result<String, JsError> {
+        let c = self.inner.data.use_hotp(id).map_err(err)?;
         Ok(c.code)
     }
 

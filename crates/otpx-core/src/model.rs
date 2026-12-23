@@ -507,15 +507,14 @@ impl VaultData {
     }
 
     /// Adds `entry` unless an entry for the same account exists. An HOTP account that comes with
-    /// a higher counter moves on to it: the codes before it were used elsewhere.
+    /// a higher counter moves on to it: the codes before it were used elsewhere. That is not an
+    /// edit, so what another device changed in the account stays.
     pub fn add_unique(&mut self, entry: Entry, now_ms: u64, device: &str) -> Result<Added> {
-        let stamp = self.stamp(now_ms, device);
         if let Some(e) = self.entries.iter_mut().find(|e| e.same_account(&entry)) {
             if e.kind != Kind::Hotp || entry.counter <= e.counter {
                 return Ok(Added::Same);
             }
             e.counter = entry.counter;
-            e.updated = stamp;
             self.level_counters();
             return Ok(Added::Advanced);
         }
@@ -608,7 +607,7 @@ impl VaultData {
     }
 
     /// HOTP: the current code, its counter moved on so it is not given again.
-    pub fn use_hotp(&mut self, id: &str, now_ms: u64, device: &str) -> Result<Code> {
+    pub fn use_hotp(&mut self, id: &str) -> Result<Code> {
         self.level_counters();
         let code = self
             .entries
@@ -616,13 +615,13 @@ impl VaultData {
             .find(|e| e.id == id)
             .ok_or_else(|| Error::Entry(format!("no entry with id {id}")))?
             .code_at(0);
-        self.advance_counter(id, now_ms, device)?;
+        self.advance_counter(id)?;
         Ok(code)
     }
 
-    /// HOTP: moves to the next counter and returns the new current code.
-    pub fn advance_counter(&mut self, id: &str, now_ms: u64, device: &str) -> Result<Code> {
-        let stamp = self.stamp(now_ms, device);
+    /// HOTP: moves to the next counter and returns the new current code. Counters merge on their
+    /// own (the highest wins): using a code is not an edit of the account, so no stamp changes.
+    pub fn advance_counter(&mut self, id: &str) -> Result<Code> {
         let e = self
             .entries
             .iter_mut()
@@ -632,7 +631,6 @@ impl VaultData {
             return Err(Error::Entry("only HOTP entries have a counter".into()));
         }
         e.counter = e.counter.saturating_add(1);
-        e.updated = stamp;
         let code = e.code_at(0);
         self.level_counters();
         Ok(code)
@@ -747,7 +745,7 @@ mod tests {
         e.kind = Kind::Hotp;
         let id = v.add(e, 1, "a").unwrap();
         assert_eq!(v.entries[0].code_at(0).code, "755224");
-        assert_eq!(v.advance_counter(&id, 2, "a").unwrap().code, "287082");
+        assert_eq!(v.advance_counter(&id).unwrap().code, "287082");
     }
 
     #[test]
@@ -782,7 +780,7 @@ mod tests {
         // Another export of the account, older than what was used here.
         let second = v.add(hotp("Bank", 3), 3, "a").unwrap();
         assert_eq!(v.entries[0].counter, 7);
-        let used = v.use_hotp(&second, 4, "a").unwrap();
+        let used = v.use_hotp(&second).unwrap();
         assert_eq!(used.code, snapshot.code_at(0).code);
         // The snapshot's entry has another id.
         assert!(v.restore(&snapshot, 5, "a").unwrap());
@@ -791,7 +789,7 @@ mod tests {
             (v.entries[0].id.as_str(), v.entries[0].counter),
             (id.as_str(), 8)
         );
-        assert_ne!(v.use_hotp(&id, 7, "a").unwrap().code, used.code);
+        assert_ne!(v.use_hotp(&id).unwrap().code, used.code);
         // Its own id again, after a deletion that a merge moved on.
         v.remove(&id, 8, "a").unwrap();
         assert!(v.restore(&snapshot, 9, "a").unwrap());
@@ -811,8 +809,8 @@ mod tests {
         let mut twin = hotp("Bank", 0);
         twin.digits = 8;
         let b = v.add(twin, 2, "a").unwrap();
-        v.use_hotp(&a, 3, "a").unwrap();
-        v.use_hotp(&b, 4, "a").unwrap();
+        v.use_hotp(&a).unwrap();
+        v.use_hotp(&b).unwrap();
         assert!(v.entries.iter().all(|e| e.counter == 2));
         // Another secret has its own counter.
         let mut other = hotp("Bank", 0);
@@ -832,7 +830,7 @@ mod tests {
             Added::Advanced
         );
         assert_eq!((v.entries.len(), v.entries[0].counter), (1, 6));
-        assert_eq!(v.entries[0].updated.t, 3);
+        assert_eq!(v.entries[0].updated.t, 1);
     }
 
     #[test]
@@ -868,10 +866,10 @@ mod tests {
         let mut here = VaultData::default();
         let id = here.add(hotp("Bank", 0), 1, "a").unwrap();
         let mut there = here.clone();
-        for t in 2..6 {
-            there.use_hotp(&id, t, "b").unwrap();
+        for _ in 0..4 {
+            there.use_hotp(&id).unwrap();
         }
-        here.use_hotp(&id, 7, "a").unwrap();
+        here.use_hotp(&id).unwrap();
         here.remove(&id, 8, "a").unwrap();
         let mut both = crate::merge::merge(&here, &there, 9);
         assert!(both.entries.is_empty());
@@ -880,18 +878,45 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_counter_is_not_an_edit_of_the_account() {
+        let mut here = VaultData::default();
+        let id = here.add(hotp("Bank", 2), 1, "a").unwrap();
+        let mut there = here.clone();
+        let mut renamed = here.entries[0].clone();
+        renamed.issuer = "My bank".into();
+        renamed.note = "branch 12".into();
+        here.update(renamed, 2, "a").unwrap();
+        // Later, without that change: an older list that is further on, then a code.
+        assert_eq!(
+            there.add_unique(hotp("Bank", 5), 3, "b").unwrap(),
+            Added::Advanced
+        );
+        there.use_hotp(&id).unwrap();
+        for both in [
+            crate::merge::merge(&here, &there, 5),
+            crate::merge::merge(&there, &here, 5),
+        ] {
+            let e = &both.entries[0];
+            assert_eq!(
+                (e.issuer.as_str(), e.note.as_str(), e.counter),
+                ("My bank", "branch 12", 6)
+            );
+        }
+    }
+
+    #[test]
     fn a_deletion_of_an_unused_account_still_counts_uses_elsewhere() {
         let mut here = VaultData::default();
         let id = here.add(hotp("Bank", 0), 1, "a").unwrap();
         let mut there = here.clone();
-        let used = there.use_hotp(&id, 2, "b").unwrap();
+        let used = there.use_hotp(&id).unwrap();
         here.remove(&id, 3, "a").unwrap();
         for (a, b) in [(&here, &there), (&there, &here)] {
             let mut both = crate::merge::merge(a, b, 4);
             assert!(both.entries.is_empty());
             // The account again, from its first QR code.
             let back = both.add(hotp("Bank", 0), 5, "a").unwrap();
-            assert_ne!(both.use_hotp(&back, 6, "a").unwrap().code, used.code);
+            assert_ne!(both.use_hotp(&back).unwrap().code, used.code);
         }
     }
 
