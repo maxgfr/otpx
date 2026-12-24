@@ -442,3 +442,40 @@ test('a Google export that would hold no account is refused and says why', async
   await expect(none).toHaveCount(2);
   expect(downloads).toBe(0);
 });
+
+test('the board follows what a sync changed', async ({ page, context }) => {
+  await context.addInitScript(() => {
+    Object.assign(window, {
+      showOpenFilePicker: async () => [
+        await (await navigator.storage.getDirectory()).getFileHandle('vault.otpx', { create: true }),
+      ],
+    });
+  });
+  await createVault(page);
+  await page.goto('/#/add');
+  await page.getByRole('tab', { name: 'Paste' }).click();
+  await page.getByLabel('Links').fill([GH, AWS].join('\n'));
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByText('Added 2 accounts.')).toBeVisible();
+  await page.goto('/#/sync');
+  await page.getByText('A file on this computer').click();
+  await page.getByRole('button', { name: 'Use an existing file' }).click();
+  await expect(page.locator('#toast')).toContainText('vault.otpx: Synced');
+  await page.goto('/#/');
+  const rows = page.getByRole('list', { name: 'Accounts' }).getByRole('listitem');
+  await expect(rows).toHaveCount(2);
+
+  // Deleted elsewhere while this list is on screen.
+  const second = await context.newPage();
+  await second.goto('/');
+  await second.getByLabel('Master password').fill(PW);
+  await second.getByRole('button', { name: 'Unlock' }).click();
+  await second.getByRole('link', { name: 'Open GitHub (me@example.com)' }).click();
+  await second.locator('details.danger-zone summary').click();
+  await second.locator('details.danger-zone button').click();
+  await expect(second.locator('#toast')).toContainText('Deleted GitHub (me@example.com).');
+
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('AWS');
+});

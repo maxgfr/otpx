@@ -15,6 +15,11 @@ function matches(a: Account, q: string): boolean {
   return [a.issuer, a.account, a.label, a.note, ...a.tags].some((x) => x.toLowerCase().includes(s));
 }
 
+/** What the board shows of the accounts: a counter that moved on changes nothing there. */
+function displayed(all: Account[]): string {
+  return JSON.stringify(all.map((a) => ({ ...a, counter: 0 })));
+}
+
 export function clearSecs(): number {
   if (!app.vault) return 20;
   return (JSON.parse(app.vault.settings()) as { clipboard_clear_secs: number }).clipboard_clear_secs;
@@ -38,7 +43,12 @@ export async function copyCode(a: Account, tag?: HTMLElement): Promise<string | 
       return null;
     }
   } else {
-    code = codes(v, Date.now() / 1000).get(a.id)?.code ?? '';
+    const now = codes(v, Date.now() / 1000).get(a.id);
+    if (!now) {
+      toast(t('account.gone', { label: a.label }), 'error');
+      return null;
+    }
+    code = now.code;
   }
   const secs = clearSecs();
   const ok = await copy(code, secs, () => {
@@ -64,7 +74,7 @@ export async function copyCode(a: Account, tag?: HTMLElement): Promise<string | 
 export function list(main: HTMLElement): () => void {
   const v = app.vault;
   if (!v) return () => {};
-  const all = accounts(v);
+  let all = accounts(v);
   const ul = h('ul', { class: 'board', 'aria-label': t('nav.home') });
   const rows = new Map<
     string,
@@ -185,7 +195,15 @@ export function list(main: HTMLElement): () => void {
     if (first) void copyCode(first, rows.get(first.id)?.li);
   };
   document.addEventListener('otpx:search-enter', onEnter);
+  // A sync or another tab brought, changed or removed accounts.
+  const off = app.on(() => {
+    if (app.vault !== v) return;
+    const before = displayed(all);
+    all = accounts(v);
+    if (displayed(all) !== before) render();
+  });
   return () => {
+    off();
     clearInterval(timer);
     document.removeEventListener('otpx:search', onSearch);
     document.removeEventListener('otpx:search-enter', onEnter);
