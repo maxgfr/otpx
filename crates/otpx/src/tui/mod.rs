@@ -180,6 +180,8 @@ fn sync_outside(
 
 /// Returns true to quit.
 fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
+    // A remote set up in another terminal since: a code asks it, a sync reaches it.
+    ctx.reload_config();
     let len = app.visible().len();
     match &mut app.mode {
         Mode::Search => match key.code {
@@ -607,6 +609,54 @@ mod tests {
         assert_eq!(press('d'), (2, true));
         // The favorite moved up: the account below it goes.
         assert_eq!(press('y'), (1, true));
+    }
+
+    #[test]
+    fn a_remote_set_up_in_another_terminal_is_used() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = || {
+            Ctx::new(crate::Global {
+                json: false,
+                config_dir: Some(t.path().join("cfg")),
+                data_dir: Some(t.path().join("data")),
+                offline: false,
+                quiet: true,
+            })
+            .unwrap()
+        };
+        let (view, other) = (ctx(), ctx());
+        let vault = otpx_core::vault::Unlocked::create("pw", now_ms(), "d")
+            .unwrap()
+            .vault;
+        let mut app = App {
+            session: Session { vault, how: "test" },
+            query: String::new(),
+            state: ListState::default(),
+            mode: Mode::Normal,
+            status: None,
+            show_next: false,
+            changed: false,
+            sync: false,
+            read: Vec::new(),
+        };
+        session::write_local(&view, &mut app.session).unwrap();
+        let folder = t.path().join("shared");
+        std::fs::create_dir(&folder).unwrap();
+        other
+            .update_config(|c| {
+                c.remotes.push(crate::config::Remote {
+                    name: "folder".into(),
+                    kind: crate::config::RemoteKind::Folder {
+                        path: folder.clone(),
+                    },
+                    last_sync: 0,
+                    seen_key: String::new(),
+                    unverified: None,
+                });
+            })
+            .unwrap();
+        handle(&view, &mut app, KeyEvent::from(KeyCode::Char('s'))).unwrap();
+        assert!(app.sync, "{:?}", app.status);
     }
 
     #[test]

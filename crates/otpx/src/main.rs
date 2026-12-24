@@ -257,6 +257,17 @@ impl Ctx {
         self.config.borrow().clone()
     }
 
+    /// Reads the config again: another otpx may have changed it (a remote set up in another
+    /// terminal) while this one, the interactive view, stayed open. An unreadable one, or none,
+    /// leaves what was read before.
+    pub fn reload_config(&self) {
+        if Config::path(&self.config_dir).exists() {
+            if let Ok(c) = Config::load(&self.config_dir) {
+                *self.config.borrow_mut() = c;
+            }
+        }
+    }
+
     /// Changes the config and writes it. Another otpx may have written it since it was read
     /// (the interactive view stays open for hours): the change applies to the current file.
     pub fn update_config(&self, f: impl FnOnce(&mut Config)) -> anyhow::Result<()> {
