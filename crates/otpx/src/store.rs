@@ -70,8 +70,10 @@ impl Store {
             Ok(old) => {
                 let b = self.backups();
                 paths::make_private_dir(&b)?;
-                // Two writes in one millisecond: the first snapshot stays.
-                let free = (now_ms..)
+                // Two writes in one millisecond: the first snapshot stays. Neither does a clock
+                // that ran ahead make this one look like the oldest, which goes first.
+                let newest = self.snapshots()?.first().map_or(0, |s| s.1);
+                let free = (now_ms.max(newest.saturating_add(1))..)
                     .map(|t| b.join(format!("vault-{t}.otpx")))
                     .find(|p| !p.exists())
                     .context("no name left for a snapshot")?;
@@ -168,5 +170,24 @@ mod tests {
             std::fs::read(&s.snapshots().unwrap()[0].0).unwrap(),
             [0xff, 0xfe]
         );
+    }
+
+    #[test]
+    fn the_file_just_replaced_is_kept_even_after_a_clock_that_ran_ahead() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store {
+            dir: dir.path().to_owned(),
+        };
+        // The clock was years ahead, then was set right.
+        for i in 0..=KEEP as u64 {
+            s.write(&format!("ahead{i}"), 9_000_000_000_000 + i)
+                .unwrap();
+        }
+        s.write("right", 1_800_000_000_000).unwrap();
+        s.write("last", 1_800_000_000_001).unwrap();
+        let snaps = s.snapshots().unwrap();
+        assert_eq!(snaps.len(), KEEP);
+        let newest = [&snaps[0], &snaps[1]].map(|s| std::fs::read_to_string(&s.0).unwrap());
+        assert_eq!(newest, ["right".to_owned(), format!("ahead{KEEP}")]);
     }
 }
