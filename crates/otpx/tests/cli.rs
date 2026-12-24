@@ -905,6 +905,17 @@ fn an_export_names_the_tags_and_notes_it_drops_before_writing() {
 }
 
 #[test]
+fn an_account_left_out_of_a_link_does_not_drive_the_terminal() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    let out = d.run(&["add", "otpauth://totp/A\u{1b}]0;x\u{7}:me?secret=0189"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("skipped"), "{err}");
+    assert!(!err.contains(['\u{1b}', '\u{7}']), "{err:?}");
+}
+
+#[test]
 fn missing_google_transfer_codes_are_reported_by_number() {
     let t = tempfile::tempdir().unwrap();
     let a = Device::new(t.path(), "a");

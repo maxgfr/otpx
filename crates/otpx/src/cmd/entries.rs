@@ -156,7 +156,7 @@ pub fn add(a: AddArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
         )
         .map_err(core_failure)?;
         for s in &got.skipped {
-            ctx.ui.warn(&format!("skipped {s}"));
+            ctx.ui.warn(&format!("skipped {}", ui::clean(s)));
         }
         missing = otpx_core::formats::missing_codes(&got.batches);
         entries = got.entries;
