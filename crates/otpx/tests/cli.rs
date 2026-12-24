@@ -905,6 +905,26 @@ fn an_export_names_the_tags_and_notes_it_drops_before_writing() {
 }
 
 #[test]
+fn an_export_to_stdout_is_only_the_export() {
+    let t = tempfile::tempdir().unwrap();
+    let d = Device::new(t.path(), "a");
+    d.init();
+    d.ok(&["add", GH, "--tag", "work"]);
+    let out = d.run(&["--json", "export", "-f", "aegis", "--stdout"]);
+    serde_json::from_slice::<Value>(&out.stdout).unwrap();
+    let out = d.run(&["--json", "export", "-f", "uris", "--stdout"]);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(stdout.starts_with("otpauth://totp/GitHub"), "{stdout}");
+    assert!(stderr.contains("tags of GitHub"), "{stderr}");
+    // An error still is an event, as nothing was exported.
+    let out = d.run(&["--json", "export", "-f", "uris", "--stdout", "nothing"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"event\":\"error\""));
+}
+
+#[test]
 fn an_account_left_out_of_a_link_does_not_drive_the_terminal() {
     let t = tempfile::tempdir().unwrap();
     let d = Device::new(t.path(), "a");

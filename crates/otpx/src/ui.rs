@@ -39,6 +39,14 @@ impl Ui {
         }
     }
 
+    /// The same with text only: stdout is for something else than events.
+    pub fn without_events(&self) -> Ui {
+        Ui {
+            json: false,
+            ..self.clone()
+        }
+    }
+
     /// NDJSON mode.
     pub fn is_json(&self) -> bool {
         self.json

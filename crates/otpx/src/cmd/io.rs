@@ -299,15 +299,21 @@ pub fn export(a: ExportArgs, ctx: &Ctx) -> anyhow::Result<ExitCode> {
     entries.sort_by_key(|x| x.label().to_lowercase());
     let mut count = entries.len();
     let dropped = formats::dropped(&entries, fmt);
+    // With --stdout, the export is all there is on stdout.
+    let ui = if a.stdout {
+        ctx.ui.without_events()
+    } else {
+        ctx.ui.clone()
+    };
     if !dropped.is_empty() {
-        ctx.ui.warn(&format!(
+        ui.warn(&format!(
             "this format has no place for the {}: they stay in otpx only (aegis, csv and otpx keep tags and notes)",
             ui::clean(&dropped.to_string())
         ));
     }
     if fmt == ExportFormat::Google {
         for l in formats::google::not_exportable(&entries) {
-            ctx.ui.warn(&format!("{} cannot go to Google Authenticator (Steam, a period other than 30 s, or not 6 or 8 digits): left out", ui::clean(&l)));
+            ui.warn(&format!("{} cannot go to Google Authenticator (Steam, a period other than 30 s, or not 6 or 8 digits): left out", ui::clean(&l)));
             count -= 1;
         }
         if count == 0 {
