@@ -377,7 +377,7 @@ pub fn sync_one(
 /// How long an HOTP code waits for the remotes.
 const CODE_WAIT: Duration = Duration::from_secs(3);
 
-/// Merges what every remote has now into `s`, without writing anything: all are asked at once, and one that did not answer after [`CODE_WAIT`] is left out. Says what became of each.
+/// Merges what every remote has now into `s`, without writing to any: all are asked at once, and one that did not answer after [`CODE_WAIT`] is left out. Says what became of each.
 pub fn pull(ctx: &Ctx, s: &mut Session) -> Vec<(String, anyhow::Result<()>)> {
     let remotes = ctx.config().remotes;
     let end = Instant::now() + CODE_WAIT;

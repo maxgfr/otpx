@@ -383,13 +383,35 @@ pub fn disable_quick(ctx: &Ctx, method: &str) -> anyhow::Result<()> {
 /// and fold this session's entries and slots into it. `concurrent`: this device re-keyed too,
 /// so the user must confirm both changes were theirs (someone holding an old password could
 /// otherwise pass a key of their own).
+///
+/// The result is saved at once, with what another otpx saved while this one talked to the remote
+/// or waited for the password: under the old key, it is not read any more after that.
 pub fn rekey(
     ctx: &Ctx,
     s: &mut Session,
     newer: &VaultFile,
     concurrent: bool,
 ) -> anyhow::Result<()> {
-    let device = ctx.config().device_id;
+    let other = unlock_newer(ctx, s, newer, concurrent)?;
+    let _lock = ctx.store.lock()?;
+    if let Some((disk, _)) = ctx.store.read()?
+        && disk.id == s.vault.id
+        && disk.trust(&s.vault) == otpx_core::vault::Trust::Same
+        && let Ok(disk) = disk.unlock_dek(s.vault.dek())
+    {
+        s.vault.absorb(&disk, now_ms()).map_err(core_failure)?;
+    }
+    adopt(ctx, s, &other)?;
+    write_locked(ctx, s)
+}
+
+/// Opens `newer` for [`rekey`], once the user said that it is their own.
+fn unlock_newer(
+    ctx: &Ctx,
+    s: &Session,
+    newer: &VaultFile,
+    concurrent: bool,
+) -> anyhow::Result<Unlocked> {
     if concurrent {
         if !ui::interactive() {
             return Err(fail(
@@ -459,8 +481,13 @@ pub fn rekey(
             ));
         }
     }
+    Ok(other)
+}
+
+/// Takes the key of `other`.
+fn adopt(ctx: &Ctx, s: &mut Session, other: &Unlocked) -> anyhow::Result<()> {
     s.vault
-        .absorb_rotated(&other, now_ms(), &device)
+        .absorb_rotated(other, now_ms(), &ctx.config().device_id)
         .map_err(core_failure)?;
     note_keyring(ctx, KeyringChange::Adopted);
     remember(ctx, &s.vault, None)?;
@@ -707,7 +734,8 @@ fn merge_disk(ctx: &Ctx, s: &mut Session) -> anyhow::Result<bool> {
             Trust::Stale => {}
             // Another otpx re-keyed the vault meanwhile (a sync brought a new key).
             t @ (Trust::Endorsed | Trust::Concurrent) => {
-                rekey(ctx, s, &disk, t == Trust::Concurrent)?
+                let other = unlock_newer(ctx, s, &disk, t == Trust::Concurrent)?;
+                adopt(ctx, s, &other)?
             }
             Trust::Untrusted => {
                 return Err(fail(

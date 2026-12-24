@@ -1656,6 +1656,8 @@ struct GistState {
     /// Answer 403 to writes: the token can only read.
     read_only: bool,
     patches: u32,
+    /// Done while a read of the gist waits for its answer.
+    during_read: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl GistState {
@@ -1711,6 +1713,9 @@ fn gist_server(state: &Arc<Mutex<GistState>>) -> String {
                 }
                 Response::from_string(s.answer(s.revisions.len() - 1, false))
             } else if url == "/gists/g" {
+                if let Some(meanwhile) = s.during_read.take() {
+                    meanwhile();
+                }
                 let hidden = usize::from(s.lag > 0 && s.patches > 0);
                 s.lag = s.lag.saturating_sub(u32::try_from(hidden).unwrap());
                 Response::from_string(s.answer(last - hidden, false))
@@ -2034,4 +2039,33 @@ fn a_gist_setup_that_could_not_check_its_write_is_kept() {
     assert_eq!(code(&setup()), 8);
     assert_eq!(code(&s.sync()), 0);
     assert_eq!(s.remote(), ["Bank", "GitHub", "Mail"]);
+}
+
+#[test]
+fn an_account_added_while_a_sync_takes_a_new_key_is_kept() {
+    let s = GistScene::new();
+    // Another device changed the password and sent the vault.
+    let b = Device::new(s._t.path(), "b");
+    let out = b.stdin(&["passwd", "--password-stdin"], "another long password\n");
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let theirs = std::fs::read_to_string(b.dir.join("data/vault.otpx")).unwrap();
+    let here = Device {
+        dir: s.a.dir.clone(),
+    };
+    s.set(|g| {
+        g.revisions.push(Some(theirs));
+        // Another terminal, while this sync talks to the gist.
+        g.during_read = Some(Box::new(move || {
+            here.ok(&["--offline", "add", GH]);
+        }));
+    });
+    let out = s
+        .cmd(&["--json", "sync"])
+        .env("OTPX_PASSWORD", "another long password")
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 0, "{}", String::from_utf8_lossy(&out.stderr));
+    let mut labels = s.a.labels();
+    labels.sort();
+    assert_eq!(labels, ["AWS (root)", "Bank (alice)", "GitHub (me)"]);
 }
