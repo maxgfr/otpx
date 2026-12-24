@@ -440,9 +440,11 @@ export class App {
     const names = this.vault ? await this.pull(this.vault) : [];
     if (names.length) missed?.(names);
     let code: string | null = null;
-    await this.save(true, (vault) => {
+    const done = await this.save(false, (vault) => {
       code = vault.useHotp(id);
     });
+    // At once: the page is often left, and locked, right after the copy.
+    if (done && this.vault && this.allRemotes().length) void this.syncAll();
     return code;
   }
 

@@ -247,7 +247,8 @@ test('two browsers with a remote never use the same HOTP code', async () => {
     return [code, ...missed];
   };
   expect(await take(a)).toEqual(['755224']);
-  await a.syncAll();
+  // The counter goes out by itself.
+  while (a.syncing) await new Promise((done) => setTimeout(done, 10));
   expect(await take(b)).toEqual(['287082']);
   // Without an answer the code comes all the same, a moment later, and it says so.
   globalThis.fetch = (() => new Promise(() => {})) as unknown as typeof fetch;
@@ -255,6 +256,21 @@ test('two browsers with a remote never use the same HOTP code', async () => {
   a.lock();
   b.lock();
 }, 10_000);
+
+test('the counter of an HOTP code goes out at once', async () => {
+  const { a } = await twoTabs();
+  a.vault?.addText(BANK, Date.now(), a.device.id);
+  await a.save(false);
+  const gh = githubWith(a.file ?? '', 't');
+  a.remotes.push(github('github'));
+  await a.saveLocal();
+  const id = (JSON.parse(a.vault?.entries() ?? '[]') as { id: string }[])[0]?.id ?? '';
+  expect(await a.useHotp(id)).toBe('755224');
+  // The page is often left (and locked) right after the copy.
+  await new Promise((done) => setTimeout(done, 300));
+  a.lock();
+  expect(gh.writes).toBe(1);
+});
 
 test('a remote that cannot be set up does not replace the one that works', async () => {
   const { store, a } = await twoTabs();
