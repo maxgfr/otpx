@@ -138,7 +138,7 @@ export function list(main: HTMLElement): () => void {
             'strong',
             {},
             a.favorite ? h('span', { class: 'fav' }, icon('star')) : null,
-            a.issuer || a.account,
+            h('span', { class: 'tag-issuer' }, a.issuer || a.account),
           ),
           a.issuer && a.account ? h('span', { class: 'tag-account' }, a.account) : null,
         ),

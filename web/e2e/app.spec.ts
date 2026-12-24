@@ -156,6 +156,26 @@ test('create, add, read codes, edit, share, lock and unlock', async ({ page, con
   expect(errors).toEqual([]);
 });
 
+test('a long issuer ends with an ellipsis in the list, as its account does', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await createVault(page);
+  await page.goto('/#/add');
+  await page.getByRole('tab', { name: 'Paste' }).click();
+  await page
+    .getByLabel('Links')
+    .fill('otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&issuer=Paper%20Lane%20Books%20and%20Stationery');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByText('Added 1 account.')).toBeVisible();
+  await page.goto('/#/');
+  // The text itself is what gets cut: a flex row would cut it with no ellipsis.
+  const name = page.getByRole('list', { name: 'Accounts' }).getByText(/^Paper Lane Books/);
+  const cut = await name.evaluate((el) => {
+    const s = getComputedStyle(el);
+    return { display: s.display, ellipsis: s.textOverflow, cut: el.scrollWidth > el.clientWidth };
+  });
+  expect(cut).toEqual({ display: 'block', ellipsis: 'ellipsis', cut: true });
+});
+
 test('English whatever the browser language, German from the settings, kept after a refresh', async ({
   browser,
 }) => {

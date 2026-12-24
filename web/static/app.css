@@ -375,6 +375,12 @@ p {
   white-space: nowrap;
 }
 
+/* The name is cut with an ellipsis next to its star: a flex row does not do it for its own text. */
+.tag-issuer {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .tag-account {
   color: var(--ink-2);
   overflow: hidden;
