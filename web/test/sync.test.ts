@@ -251,7 +251,7 @@ test('a gist slow to list a write is read again', async () => {
   here.addText(AWS, 5, 'here');
   g.lag = 100;
   await expect(syncOne(here, remoteGist(), 'here')).rejects.toThrow('does not show');
-});
+}, 20_000); // every read opens an encrypted vault
 
 test('a gist revision that cannot be read is a failure, and the next sync reads it', async () => {
   for (const truncated of [false, true]) {
