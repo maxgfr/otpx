@@ -479,3 +479,28 @@ test('the board follows what a sync changed', async ({ page, context }) => {
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText('AWS');
 });
+
+test('two encrypted files are each asked for their password', async ({ page }) => {
+  await createVault(page);
+  await page.goto('/#/add');
+  await page.getByRole('tab', { name: 'Paste' }).click();
+  await page.getByLabel('Links').fill(GH);
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.goto('/#/transfer');
+  await page.getByLabel('Password (Aegis').fill('backup password');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+  const chunks: Buffer[] = [];
+  for await (const c of await (await download).createReadStream()) chunks.push(c as Buffer);
+  const file = (name: string) => ({ name, mimeType: 'application/json', buffer: Buffer.concat(chunks) });
+  await page.locator('input[type=file]').setInputFiles([file('one.json'), file('two.json')]);
+  const ask = page.locator('.form-status form');
+  await expect(ask).toHaveCount(2);
+  for (const left of [1, 0]) {
+    await ask.first().locator('input').fill('backup password');
+    await ask.first().getByRole('button').click();
+    await expect(ask).toHaveCount(left);
+    await expect(page.getByText('one.json')).toBeVisible();
+    await expect(page.getByText('two.json')).toBeVisible();
+  }
+});

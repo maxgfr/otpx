@@ -13,7 +13,8 @@ export function transfer(main: HTMLElement): void {
   const importStatus = h('div', { class: 'form-status', 'aria-live': 'polite' });
   const picker = h('input', { type: 'file', multiple: true, class: 'file-input' });
   const seen: Batch[] = [];
-  const importFiles = async (files: File[], password?: string) => {
+  /** Imports `files` and says in `status` what became of them. */
+  const importFiles = async (files: File[], status = importStatus, password?: string) => {
     const results: HTMLElement[] = [];
     // Known once every file is read: a transfer is often one screenshot per code.
     let missing: MissingCodes[] = [];
@@ -31,13 +32,15 @@ export function transfer(main: HTMLElement): void {
         if (m.startsWith('needs-password:')) {
           const fmt = m.slice('needs-password:'.length);
           const pw = input({ type: 'password', autocomplete: 'off', required: true });
+          // Its own place: the other files keep what is said of them, and their password form.
+          const mine = h('div');
           const form = h(
             'form',
             {
               class: 'form',
               onsubmit: ((ev: Event) => {
                 ev.preventDefault();
-                void importFiles([f], pw.value);
+                void importFiles([f], mine, pw.value);
               }) as EventListener,
             },
             field(t('transfer.import.password', { format: fmt }), pw),
@@ -47,7 +50,8 @@ export function transfer(main: HTMLElement): void {
               button(t('transfer.import.submit'), () => {}, { kind: 'primary', type: 'submit' }),
             ),
           );
-          results.push(h('p', { class: 'file-name' }, f.name), form);
+          mount(mine, h('p', { class: 'file-name' }, f.name), form);
+          results.push(mine);
           setTimeout(() => pw.focus(), 0);
         } else {
           results.push(h('p', { class: 'file-name' }, f.name), notice(m, 'error'));
@@ -57,7 +61,7 @@ export function transfer(main: HTMLElement): void {
     if (changed) await app.save();
     for (const m of missing)
       results.push(notice(t('add.missing', { list: m.codes.join(', '), n: m.of }), 'warn'));
-    mount(importStatus, ...results);
+    mount(status, ...results);
   };
   picker.addEventListener('change', () => void importFiles([...(picker.files ?? [])]));
 
