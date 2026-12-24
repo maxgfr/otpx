@@ -41,6 +41,9 @@ export interface Settings {
  *  seconds after the tap. */
 const CODE_WAIT = 3000;
 
+/** How long a sync under way when the vault is locked may still use it, in ms. */
+const LOCKED_SYNC_WAIT = 30_000;
+
 type Listener = () => void;
 
 /** What a sync did with one remote. */
@@ -115,6 +118,8 @@ export class App {
   /** The token of the `otpx web` process that served this page, if any. */
   localToken: string | null = null;
   syncing = false;
+  /** Settles once the last sync is over. */
+  private synced: Promise<void> = Promise.resolve();
   /** The new vault's recovery code is on screen and not confirmed yet. */
   recoveryPending = false;
   /** A remote holds the vault under a new key (password changed elsewhere): unlock it. */
@@ -466,6 +471,10 @@ export class App {
       return [];
     }
     this.syncing = true;
+    let over = () => {};
+    this.synced = new Promise((done) => {
+      over = done;
+    });
     this.lastError = null;
     this.emit();
     const out: SyncResult[] = [];
@@ -480,16 +489,21 @@ export class App {
           if (r.kind === 'file') await ensureWriteAccess(this.files.get(r.name));
           const result = await syncOne(vault, b, this.device.name, Date.now, {
             since: r.kind === 'gist' ? r.unverified : undefined,
-            save: (since) => this.saveUnverified(r.name, since),
+            save: (since) => this.saveUnverified(vault, r.name, since),
           });
           out.push({ name: r.name, result });
           this.emptied.delete(r.name);
           const kept = this.remotes.find((x) => x.name === r.name);
-          if (kept) {
+          if (kept && this.vault === vault) {
             kept.lastSync = Date.now();
             kept.seenKey = vault.keyId();
           }
         } catch (e) {
+          if (this.vault !== vault) {
+            // Locked meanwhile: the next sync after an unlock says what is wrong.
+            out.push({ name: r.name, error: message(e) });
+            continue;
+          }
           if (e instanceof SyncError && e.message.startsWith('key-changed') && e.remote) {
             const concurrent = e.message === 'key-changed-concurrent';
             // That remote already held our key: a re-key endorsed only by an older key is not
@@ -516,6 +530,7 @@ export class App {
       if (this.vault === vault) await this.save(false);
     } finally {
       this.syncing = false;
+      over();
       this.emit();
     }
     if (this.syncAgain && this.vault) {
@@ -526,7 +541,12 @@ export class App {
   }
 
   /** Records what a write on a gist still has to be checked against, before it is made. */
-  private async saveUnverified(name: string, since?: string): Promise<void> {
+  private async saveUnverified(vault: Vault, name: string, since?: string): Promise<void> {
+    if (this.vault !== vault) {
+      // Locked meanwhile: it cannot be recorded, so that write is not made.
+      if (since !== undefined) throw new Error('locked');
+      return;
+    }
     const r = this.remotes.find((x) => x.name === name);
     if (r?.kind !== 'gist' || r.unverified === since) return;
     if (since === undefined) delete r.unverified;
@@ -614,7 +634,12 @@ export class App {
     if (this.syncTimer) clearTimeout(this.syncTimer);
     const vault = this.vault;
     this.vault = null;
-    if (vault) void this.writes.then(() => vault.free());
+    if (vault) {
+      // A sync under way still needs the vault, or what it was sending stays here (a used HOTP
+      // counter, say): it ends first, unless the network hangs.
+      const late = new Promise<void>((done) => setTimeout(done, LOCKED_SYNC_WAIT));
+      void Promise.all([this.writes, Promise.race([this.synced, late])]).then(() => vault.free());
+    }
     this.remotes = [];
     this.rekey = null;
     this.emptied.clear();

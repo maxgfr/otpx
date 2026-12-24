@@ -272,6 +272,30 @@ test('the counter of an HOTP code goes out at once', async () => {
   expect(gh.writes).toBe(1);
 });
 
+test('a sync under way when the vault is locked still sends the change', async () => {
+  const { a } = await twoTabs();
+  await a.save(false);
+  const gh = githubWith(a.file ?? '', 't');
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+    await new Promise((done) => setTimeout(done, 30));
+    return answer(...args);
+  }) as typeof fetch;
+  a.remotes.push(github('github'));
+  await a.saveLocal();
+  a.vault?.addText(GH, Date.now(), a.device.id);
+  await a.save(false);
+  const synced = a.syncAll();
+  a.lock();
+  expect(await synced).toEqual([{ name: 'github', result: 'pushed' }]);
+  expect(gh.writes).toBe(1);
+  expect([a.vault, a.remotes, a.syncing]).toEqual([null, [], false]);
+  // The lock holds: nothing more is written, and the change is there after an unlock.
+  const b = await tab(a.store);
+  expect(b.vault?.entries()).toContain('GitHub');
+  b.lock();
+});
+
 test('a remote that cannot be set up does not replace the one that works', async () => {
   const { store, a } = await twoTabs();
   const gh = githubWith(a.file ?? '', 'good');
