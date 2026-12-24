@@ -183,6 +183,9 @@ function memoryStore(): Backing {
     async set(k: string, v: unknown) {
       m.set(k, v);
     },
+    async setAll(entries: [string, unknown][]) {
+      for (const [k, v] of entries) m.set(k, v);
+    },
     async del(k: string) {
       m.delete(k);
     },

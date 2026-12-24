@@ -7,6 +7,8 @@ const STORE = 'kv';
 export interface Backing {
   get<T>(key: string): Promise<T | undefined>;
   set(key: string, value: unknown): Promise<void>;
+  /** Sets every key or none, also when the browser dies meanwhile. */
+  setAll(entries: [key: string, value: unknown][]): Promise<void>;
   del(key: string): Promise<void>;
   clear(): Promise<void>;
 }
@@ -41,6 +43,15 @@ export const idb: Backing = {
   async set(key, value) {
     await req((await tx('readwrite')).put(value, key));
   },
+  async setAll(entries) {
+    const t = (await db()).transaction(STORE, 'readwrite');
+    const done = new Promise<void>((resolve, reject) => {
+      t.oncomplete = () => resolve();
+      t.onabort = () => reject(t.error);
+    });
+    for (const [key, value] of entries) t.objectStore(STORE).put(value, key);
+    await done;
+  },
   async del(key) {
     await req((await tx('readwrite')).delete(key));
   },
@@ -58,6 +69,9 @@ export function memory(): Backing {
     },
     async set(k, v) {
       m.set(k, v);
+    },
+    async setAll(entries) {
+      for (const [k, v] of entries) m.set(k, v);
     },
     async del(k) {
       m.delete(k);

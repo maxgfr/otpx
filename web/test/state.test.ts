@@ -51,6 +51,21 @@ async function storedRemotes(store: Backing): Promise<RemoteConfig[]> {
   return JSON.parse(v.openLocal((await store.get<string>(`local:${v.id()}`)) ?? '')).remotes;
 }
 
+/** A browser that dies after its next write in `store`. */
+function dying(store: Backing): Backing {
+  let dead = false;
+  const last = async (write: () => Promise<void>) => {
+    if (dead) throw new Error('dead');
+    dead = true;
+    await write();
+  };
+  return {
+    ...store,
+    set: (k, v) => last(() => store.set(k, v)),
+    setAll: (all) => last(() => store.setAll(all)),
+  };
+}
+
 const github = (name: string) =>
   ({ kind: 'github', name, repo: 'me/v', path: 'v', branch: '', token: 't', lastSync: 0 }) as const;
 
@@ -120,6 +135,32 @@ test('an account saved in one tab while another changes the password is kept', a
   await expect(c.rotate((v) => v.resetRecovery(Date.now(), c.device.id))).rejects.toThrow('vault-changed');
   expect(await stored(store, 'newer')).toEqual(['AWS', 'GitHub']);
 });
+
+test('a browser that dies while the key changes keeps its remotes', async () => {
+  const { store, a } = await twoTabs();
+  a.remotes.push(github('one'));
+  await a.saveLocal();
+  offline();
+  const change = a.rotate((v) => {
+    a.store = dying(store);
+    v.setPassword('new', Date.now(), a.device.id);
+  });
+  await change.catch(() => undefined);
+  a.lock();
+  const sealed = (await store.get<string>('vault')) ?? '';
+  const b = await tab(store, opens(sealed, 'new') ? 'new' : 'pw');
+  expect(b.remotes.map((r) => r.name)).toEqual(['one']);
+  b.lock();
+});
+
+function opens(file: string, password: string): boolean {
+  try {
+    core.Vault.unlockPassword(file, password).free();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 test('an account saved in one tab before another takes the new key is kept', async () => {
   const { store, a, b } = await twoTabs();

@@ -267,9 +267,14 @@ export class App {
   }
 
   private async writeRemotes(vault: Vault, remotes: RemoteConfig[]): Promise<void> {
-    const data: LocalData = { remotes };
     if (this.vault === vault) this.setRemotes(remotes);
-    await this.store.set(`local:${vault.id()}`, vault.sealLocal(JSON.stringify(data)));
+    await this.store.set(...this.sealedRemotes(vault, remotes));
+  }
+
+  /** The key and the value the remotes are stored under. */
+  private sealedRemotes(vault: Vault, remotes: RemoteConfig[]): [string, string] {
+    const data: LocalData = { remotes };
+    return [`local:${vault.id()}`, vault.sealLocal(JSON.stringify(data))];
   }
 
   private setRemotes(remotes: RemoteConfig[]): void {
@@ -395,8 +400,9 @@ export class App {
       change?.(vault);
       const sealed = vault.seal();
       this.file = sealed;
-      await this.store.set('vault', sealed);
-      await this.writeRemotes(vault, remotes);
+      if (this.vault === vault) this.setRemotes(remotes);
+      // Together: under another key than the vault's, the remotes cannot be read any more.
+      await this.store.setAll([['vault', sealed], this.sealedRemotes(vault, remotes)]);
     }, newer);
     if (done && sync && this.vault && this.allRemotes().length) {
       if (this.syncTimer) clearTimeout(this.syncTimer);
