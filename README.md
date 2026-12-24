@@ -4,6 +4,8 @@ Your 2FA codes in the terminal and the browser, from one encrypted vault you kee
 Its cryptography is [pqbox](https://github.com/maxgfr/pqbox)'s post-quantum hybrid suite
 `pqbox-max` (ML-KEM-1024 + ECDH P-384 key slots, XChaCha20-Poly1305, Argon2id).
 
+[![Demo: in the web app, the camera scans a site's QR code, its sign-in code appears in the list with the others, codes renew, one is found by name, and the vault is locked then opened with the master password](docs/demo.webp)](https://otpx.maxgfr.fr/)
+
 ```bash
 brew install maxgfr/tap/otpx
 otpx init                                   # master password + recovery code
