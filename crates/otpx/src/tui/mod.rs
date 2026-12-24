@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use otpx_core::VaultData;
+use otpx_core::formats::{Batch, missing_codes};
 use otpx_core::model::{Added, Entry, Kind, sort_entries};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -36,6 +37,8 @@ struct App {
     changed: bool,
     /// The user asked for a sync now.
     sync: bool,
+    /// The QR codes of Google transfers pasted so far, one at a time.
+    read: Vec<Batch>,
 }
 
 impl App {
@@ -107,6 +110,7 @@ pub fn run(ctx: &Ctx) -> anyhow::Result<ExitCode> {
         show_next: false,
         changed: false,
         sync: false,
+        read: Vec::new(),
     };
     app.state.select(Some(0));
     let mut terminal = ratatui::init();
@@ -209,11 +213,24 @@ fn handle(ctx: &Ctx, app: &mut App, key: KeyEvent) -> anyhow::Result<bool> {
                     otpx_core::formats::Format::Uris,
                     None,
                 ) {
-                    Ok(got) if !got.entries.is_empty() => app.commit(ctx, |data, device| {
-                        let merged = add_all(data, device, got.entries.clone())?;
-                        let n = merged.iter().filter(|m| m.how == Added::New).count();
-                        Ok(format!("Added {n} account(s)"))
-                    }),
+                    Ok(got) if !got.entries.is_empty() => {
+                        let mut lost = String::new();
+                        if !got.batches.is_empty() {
+                            app.read.extend(&got.batches);
+                            for m in missing_codes(&app.read) {
+                                let them = if m.codes.len() > 1 { "them" } else { "it" };
+                                lost.push_str(&format!("; {m} not read: add {them} too"));
+                            }
+                        }
+                        if !got.skipped.is_empty() {
+                            lost.push_str(&format!("; {} could not be read", got.skipped.len()));
+                        }
+                        app.commit(ctx, |data, device| {
+                            let merged = add_all(data, device, got.entries.clone())?;
+                            let n = merged.iter().filter(|m| m.how == Added::New).count();
+                            Ok(format!("Added {n} account(s){lost}"))
+                        });
+                    }
                     Ok(_) => app.flash("No otpauth:// URI in that text"),
                     Err(e) => app.flash(format!("Not added: {e}")),
                 }
@@ -576,6 +593,7 @@ mod tests {
             show_next: false,
             changed: false,
             sync: false,
+            read: Vec::new(),
         };
         session::write_local(&ctx, &mut app.session).unwrap();
         let mut press = |c: char| {
@@ -589,5 +607,51 @@ mod tests {
         assert_eq!(press('d'), (2, true));
         // The favorite moved up: the account below it goes.
         assert_eq!(press('y'), (1, true));
+    }
+
+    #[test]
+    fn a_pasted_transfer_code_says_which_ones_are_missing() {
+        let t = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(crate::Global {
+            json: false,
+            config_dir: Some(t.path().join("cfg")),
+            data_dir: Some(t.path().join("data")),
+            offline: true,
+            quiet: true,
+        })
+        .unwrap();
+        let vault = otpx_core::vault::Unlocked::create("pw", now_ms(), "d")
+            .unwrap()
+            .vault;
+        let mut app = App {
+            session: Session { vault, how: "test" },
+            query: String::new(),
+            state: ListState::default(),
+            mode: Mode::Normal,
+            status: None,
+            show_next: false,
+            changed: false,
+            sync: false,
+            read: Vec::new(),
+        };
+        session::write_local(&ctx, &mut app.session).unwrap();
+        let accounts: Vec<Entry> = (0..20u8)
+            .map(|i| Entry::new(&format!("Svc{i}"), "me", vec![i; 10]))
+            .collect();
+        let codes = otpx_core::formats::google::export(&accounts).unwrap();
+        let mut paste = |code: &str| {
+            app.mode = Mode::Add(code.to_owned());
+            handle(&ctx, &mut app, KeyEvent::from(KeyCode::Enter)).unwrap();
+            app.status.take().unwrap().0
+        };
+        for (code, said) in codes.iter().zip([
+            "Added 8 account(s); QR codes 2 and 3 of 3 not read: add them too",
+            "Added 8 account(s); QR code 3 of 3 not read: add it too",
+            "Added 4 account(s)",
+        ]) {
+            assert_eq!(paste(code), said);
+        }
+        let with_junk = "otpauth://totp/A:me?secret=JBSWY3DPEHPK3PXP otpauth://totp/B:me?secret=1";
+        assert_eq!(paste(with_junk), "Added 1 account(s); 1 could not be read");
     }
 }
