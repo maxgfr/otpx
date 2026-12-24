@@ -261,10 +261,10 @@ impl Ctx {
     /// terminal) while this one, the interactive view, stayed open. An unreadable one, or none,
     /// leaves what was read before.
     pub fn reload_config(&self) {
-        if Config::path(&self.config_dir).exists() {
-            if let Ok(c) = Config::load(&self.config_dir) {
-                *self.config.borrow_mut() = c;
-            }
+        if Config::path(&self.config_dir).exists()
+            && let Ok(c) = Config::load(&self.config_dir)
+        {
+            *self.config.borrow_mut() = c;
         }
     }
 
