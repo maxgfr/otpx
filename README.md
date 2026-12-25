@@ -153,4 +153,4 @@ Rust 1.99, wasm-pack, Bun 1.4.
 
 ## License
 
-MIT or Apache-2.0, at your option.
+[MIT](LICENSE)
